@@ -12,20 +12,17 @@ jobs:
     steps:
       - name: Free Disk Space
         run: |
-          rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache
-          mkdir -p /mnt/rom && chown -R $USER:$USER /mnt/rom
+          mkdir -p /mnt/rom
           df -h /mnt/rom
 
       - name: Install CM12.1 Build Packages & OpenJDK 7
         run: |
-          apt-get update
-          apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python wget
-          ln -sf /usr/bin/python2 /usr/bin/python
-          echo 'deb http://old-releases.ubuntu.com trusty main universe' > /etc/apt/sources.list.d/trusty.list && echo 'deb http://old-releases.ubuntu.com trusty-security main universe' >> /etc/apt/sources.list.d/trusty.list && echo 'deb http://old-releases.ubuntu.com trusty-updates main universe' >> /etc/apt/sources.list.d/trusty.list && apt-get update -o Acquire::Check-Valid-Until=false && apt-get install -y --force-yes openjdk-7-jdk && java -version && ln -sf $(dirname $(find /usr/lib/jvm -name javac | head -n 1))/* /usr/local/bin/ && java -version
-          JHOME=$(dirname $(dirname $(find /usr/lib/jvm -name javac | head -n 1))) && echo "JAVA_HOME=$JHOME" >> $GITHUB_ENV && echo "$JHOME/bin" >> $GITHUB_PATH
-          echo "/usr/lib/jvm/java-7-openjdk-amd64/bin" >> $GITHUB_PATH
-          apt-get install -y repo
-          echo "$HOME/bin" >> $GITHUB_PATH
+          echo "deb http://old-releases.https://ubuntu.com trusty main universe" > /etc/apt/sources.list.d/trusty.list
+          echo "deb http://old-releases.https://ubuntu.com trusty-security main universe" >> /etc/apt/sources.list.d/trusty.list
+          echo "deb http://old-releases.https://ubuntu.com trusty-updates main universe" >> /etc/apt/sources.list.d/trusty.list
+          apt-get update -o Acquire::Check-Valid-Until=false
+          apt-get install -y --force-yes bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python wget repo openjdk-7-jdk
+          java -version
 
       - name: Sync CM12.1 Source & kyleve Trees
         working-directory: /mnt/rom
@@ -51,9 +48,12 @@ jobs:
         working-directory: /mnt/rom
         run: |
           patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
-          export LC_ALL=C
-          export JAVA_HOME=$(dirname $(dirname $(find /usr/lib/jvm -name javac | head -n 1))) && export PATH="$JAVA_HOME/bin:$PATH" && java -version && source build/envsetup.sh
-          lunch cm_kyleve-userdebug && mka bacon
+          export JAVA_HOME=/usr/lib/jvm/java-7-openjdk-amd64
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          source build/envsetup.sh
+          lunch cm_kyleve-userdebug
+          mka bacon
 
       - name: Upload Finished ROM Zip to Releases
         uses: softprops/action-gh-release@v2
