@@ -22,7 +22,7 @@ jobs:
           sudo mkdir -p /usr/lib/jvm && sudo tar -xzf /tmp/jdk8.tar.gz -C /usr/lib/jvm
           echo "JAVA_HOME=/usr/lib/jvm/jdk8u412-b08" >> $GITHUB_ENV
           echo "/usr/lib/jvm/jdk8u412-b08/bin" >> $GITHUB_PATH
-          mkdir -p ~/bin && curl -s https://googleapis.com/git-repo-downloads/repo > ~/bin/repo && chmod a+x ~/bin/repo
+          sudo apt-get install -y repo
           echo "$HOME/bin" >> $GITHUB_PATH
 
       - name: Sync CM12.1 Source & kyleve Trees
