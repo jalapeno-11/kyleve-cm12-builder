@@ -51,7 +51,7 @@ jobs:
         run: |
           patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
           
-          source build/envsetup.sh
+          ln -sfn arm-eabi-4.8 prebuilts/gcc/linux-x86/arm/arm-eabi-4.7 && source build/envsetup.sh
           lunch cm_kyleve-userdebug
           mka bacon
 
