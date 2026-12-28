@@ -4,24 +4,26 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    container:
+      image: ubuntu:16.04
     permissions:
       contents: write
     steps:
       - name: Free Disk Space
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache
-          sudo mkdir -p /mnt/rom && sudo chown -R $USER:$USER /mnt/rom
+          rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache
+          mkdir -p /mnt/rom && chown -R $USER:$USER /mnt/rom
           df -h /mnt/rom
 
       - name: Install CM12.1 Build Packages & OpenJDK 7
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python2 wget
-          sudo ln -sf /usr/bin/python2 /usr/bin/python
-          sudo apt-get install -y software-properties-common && sudo add-apt-repository -y ppa:openjdk-r/ppa && sudo apt-get update && sudo apt-get install -y openjdk-7-jdk
+          apt-get update
+          apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python2 wget
+          ln -sf /usr/bin/python2 /usr/bin/python
+          apt-get install -y software-properties-common && add-apt-repository -y ppa:openjdk-r/ppa && apt-get update && apt-get install -y openjdk-7-jdk
           echo "JAVA_HOME=/usr/lib/jvm/java-7-openjdk-amd64" >> $GITHUB_ENV
           echo "/usr/lib/jvm/java-7-openjdk-amd64/bin" >> $GITHUB_PATH
-          sudo apt-get install -y repo
+          apt-get install -y repo
           echo "$HOME/bin" >> $GITHUB_PATH
 
       - name: Sync CM12.1 Source & kyleve Trees
