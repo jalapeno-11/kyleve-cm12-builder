@@ -47,11 +47,12 @@ jobs:
           repo sync -c --no-tags --no-clone-bundle -j$(nproc)
 
       - name: Apply PATCH_CM-12.1.diff & Build ROM
+        shell: bash
         working-directory: /mnt/rom
         run: |
           patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
           export LC_ALL=C
-          . build/envsetup.sh
+          source build/envsetup.sh
           lunch cm_kyleve-userdebug && mka bacon
 
       - name: Upload Finished ROM Zip to Releases
