@@ -30,7 +30,7 @@ jobs:
           git config --global user.name "jalapeno-11"
           git config --global user.email "jalapeno-11@https://github.com"
           git config --global color.ui false
-          git clone https://gerrit.https://googlesource.com/tools/repo -b repo-1 /tmp/git-repo && cp /tmp/git-repo/repo /usr/local/bin/repo
+          git clone https://https://googlesource.com/tools/repo -b repo-1 /tmp/git-repo && cp /tmp/git-repo/repo /usr/local/bin/repo
           chmod a+x /usr/local/bin/repo
           repo init -u https://github.com/LineageOS/android.git -b cm-12.1 --depth=1 --repo-branch=repo-1 --no-repo-verify
           mkdir -p .repo/local_manifests
