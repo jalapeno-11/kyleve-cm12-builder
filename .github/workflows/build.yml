@@ -51,7 +51,7 @@ jobs:
         run: |
           patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
           
-          python3 -c '
+          python -c '
           p = "kernel/samsung/kyleve/security/selinux/hooks.c"
           lines = open(p).readlines()
           out, skip, depth = [], False, 0
