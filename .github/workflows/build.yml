@@ -50,7 +50,7 @@ jobs:
           patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
           export EXPERIMENTAL_USE_JAVA8=true
           source build/envsetup.sh
-          brunch kyleve
+          lunch cm_kyleve-userdebug && mka bacon
 
       - name: Upload Finished ROM Zip to Releases
         uses: softprops/action-gh-release@v2
