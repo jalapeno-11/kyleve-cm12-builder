@@ -51,7 +51,25 @@ jobs:
         run: |
           patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
           
-          sed -i "/binder_/d" kernel/samsung/kyleve/security/selinux/hooks.c
+          python3 -c '
+          p = "kernel/samsung/kyleve/security/selinux/hooks.c"
+          lines = open(p).readlines()
+          out, skip, depth = [], False, 0
+          for l in lines:
+              if not skip and "selinux_binder_" in l and "(" in l:
+                  skip = True
+                  depth = l.count("{") - l.count("}")
+                  continue
+              if skip:
+                  depth += l.count("{") - l.count("}")
+                  if depth <= 0 and "}" in l:
+                      skip = False
+                  continue
+              if ".binder_" in l:
+                  continue
+              out.append(l)
+          open(p, "w").writelines(out)
+          '
           ln -sfn arm-eabi-4.8 prebuilts/gcc/linux-x86/arm/arm-eabi-4.7 && source build/envsetup.sh
           lunch cm_kyleve-userdebug
           mka bacon
