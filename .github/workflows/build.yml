@@ -33,7 +33,7 @@ jobs:
           git config --global user.name "jalapeno-11"
           git config --global user.email "jalapeno-11@https://github.com"
           git config --global color.ui false
-          repo init -u https://github.com/LineageOS/android.git -b cm-12.1 --depth=1 --repo-branch=v1.13.11 --no-repo-verify
+          repo init -u https://github.com/LineageOS/android.git -b cm-12.1 --depth=1 --repo-branch=repo-1 --no-repo-verify
           mkdir -p .repo/local_manifests
           cat << 'XML' > .repo/local_manifests/roomservice.xml
           <?xml version="1.0" encoding="UTF-8"?>
