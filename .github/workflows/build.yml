@@ -52,7 +52,7 @@ jobs:
         run: |
           patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
           export LC_ALL=C
-          source build/envsetup.sh
+          export JAVA_HOME=$(dirname $(dirname $(find /usr/lib/jvm -name javac | head -n 1))) && export PATH="$JAVA_HOME/bin:$PATH" && java -version && source build/envsetup.sh
           lunch cm_kyleve-userdebug && mka bacon
 
       - name: Upload Finished ROM Zip to Releases
