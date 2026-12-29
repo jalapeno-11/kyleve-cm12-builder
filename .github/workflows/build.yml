@@ -1,4 +1,4 @@
-name: Build CM12.1 for GT-S7392 (hardware alias test)
+name: Build CM12.1 for GT-S7392 (native KYLEVE test)
 on:
   workflow_dispatch:
 jobs:
@@ -37,8 +37,8 @@ jobs:
           cat << 'XML' > .repo/local_manifests/roomservice.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
-            <project name="jalapeno-11/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="bootfix-hardware-alias" />
-            <project name="jalapeno-11/kernel_samsung_kyleve" path="kernel/samsung/kyleve" remote="github" revision="cm-12.1" />
+            <project name="jalapeno-11/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="bootfix-native-kyleve" />
+            <project name="jalapeno-11/kernel_samsung_kyleve" path="kernel/samsung/kyleve" remote="github" revision="bootfix-native-kyleve" />
             <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
             <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
           </manifest>
@@ -46,8 +46,8 @@ jobs:
           repo sync -c --no-tags --no-clone-bundle -j$(nproc)
           git -C device/samsung/kyleve rev-parse HEAD
           git -C kernel/samsung/kyleve rev-parse HEAD
-          test "$(git -C device/samsung/kyleve rev-parse HEAD)" = 893d49bfbb9c2d45af46fb3d63a74e2e6b708291
-          test "$(git -C kernel/samsung/kyleve rev-parse HEAD)" = aee6555c4487631f4e6e4e3479ea05e262bdcaec
+          test "$(git -C device/samsung/kyleve rev-parse HEAD)" = 04e0df0c7c046540fc9fd1d18b62dfcfbe8b6323
+          test "$(git -C kernel/samsung/kyleve rev-parse HEAD)" = bf013cd5809a607c6961ffb19285288ac930818d
 
       - name: Apply PATCH_CM-12.1.diff & Build ROM
         shell: bash
@@ -87,6 +87,11 @@ jobs:
           cmp "$ROOT/ueventd.hawaii_ss_kyleve.rc" "$ROOT/ueventd.hawaii_ss_kylevess.rc"
           cmp "$ROOT/fstab.hawaii_ss_kyleve" "$ROOT/fstab.hawaii_ss_kylevess"
           grep -n kyleve_boot_stage "$ROOT/init.hawaii_ss_kylevess.rc"
+          CONFIG=out/target/product/kyleve/obj/KERNEL_OBJ/.config
+          grep -x "CONFIG_MACH_HAWAII_SS_KYLEVE=y" "$CONFIG"
+          grep -x "CONFIG_MACH_HAWAII_SS_KYLEVE_REV00=y" "$CONFIG"
+          grep -x "CONFIG_LCD_HX8369_SUPPORT=y" "$CONFIG"
+          if grep -qx "CONFIG_MACH_HAWAII_SS_KYLEVESS=y" "$CONFIG"; then exit 1; fi
           sha256sum out/target/product/kyleve/boot.img
 
       - name: Upload Finished ROM Zip to Releases
@@ -96,7 +101,7 @@ jobs:
         run: |
           ZIP=$(ls /mnt/rom/out/target/product/kyleve/lineage-12.1-*.zip | head -n 1)
           NAME=$(basename "$ZIP")
-          TAG="cm12.1-kyleve-bootfix-${{ github.run_number }}"
+          TAG="cm12.1-kyleve-native-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
           RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
