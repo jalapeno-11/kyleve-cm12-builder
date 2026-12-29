@@ -75,7 +75,14 @@ jobs:
           mka bacon
 
       - name: Upload Finished ROM Zip to Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: cm12.1-kyleve-${{ github.run_number }}
-          files: /mnt/rom/out/target/product/kyleve/cm-12.1-*.zip
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ZIP=$(ls /mnt/rom/out/target/product/kyleve/lineage-12.1-*.zip | head -n 1)
+          NAME=$(basename "$ZIP")
+          TAG="cm12.1-kyleve-${{ github.run_number }}"
+          API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
+          RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":false}")
+          UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
+          curl -f -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/zip" --data-binary @"$ZIP" "${UPLOAD_URL}?name=${NAME}"
