@@ -1,4 +1,4 @@
-name: Build CM12.1 for GT-S7392 (native KYLEVE SMP test)
+name: Build CM12.1 for GT-S7392 (native CM12.1 reference test)
 on:
   workflow_dispatch:
 jobs:
@@ -22,7 +22,7 @@ jobs:
           echo "deb http://archive.debian.org/debian jessie main" > /etc/apt/sources.list
           echo "deb http://archive.debian.org/debian-security jessie/updates main" >> /etc/apt/sources.list
           apt-get update -o Acquire::Check-Valid-Until=false
-          apt-get install -y --force-yes bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-gplv2-dev lib32z1-dev libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python wget patch openjdk-7-jdk && java -version
+          apt-get install -y --force-yes bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-gplv2-dev lib32z1-dev libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop xz-utils pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python wget patch openjdk-7-jdk && java -version
 
       - name: Sync CM12.1 Source & kyleve Trees
         working-directory: /mnt/rom
@@ -37,8 +37,8 @@ jobs:
           cat << 'XML' > .repo/local_manifests/roomservice.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
-            <project name="jalapeno-11/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="bootfix-native-kyleve" />
-            <project name="jalapeno-11/kernel_samsung_kyleve" path="kernel/samsung/kyleve" remote="github" revision="bootfix-native-smp" />
+            <project name="jalapeno-11/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="bootfix-native-cm121" />
+            <project name="SiniTurk/android_kernel_samsung_kylevexx" path="kernel/samsung/kyleve" remote="github" revision="cm-12.1" />
             <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
             <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
           </manifest>
@@ -46,8 +46,8 @@ jobs:
           repo sync -c --no-tags --no-clone-bundle -j$(nproc)
           git -C device/samsung/kyleve rev-parse HEAD
           git -C kernel/samsung/kyleve rev-parse HEAD
-          test "$(git -C device/samsung/kyleve rev-parse HEAD)" = 04e0df0c7c046540fc9fd1d18b62dfcfbe8b6323
-          test "$(git -C kernel/samsung/kyleve rev-parse HEAD)" = a1d0179ed7e74c59d1eabffb49719c3433f3d860
+          test "$(git -C device/samsung/kyleve rev-parse HEAD)" = 94e5bc557e9ca15b6d101a1c7fd0d96e4253a9b6
+          test "$(git -C kernel/samsung/kyleve rev-parse HEAD)" = 8a5d874caacdfc1e3bdabb95ea3c327f7d9e04ba
 
       - name: Apply PATCH_CM-12.1.diff & Build ROM
         shell: bash
@@ -55,27 +55,17 @@ jobs:
         run: |
           patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
           
-          python -c '
-          p = "kernel/samsung/kyleve/security/selinux/hooks.c"
-          lines = open(p).readlines()
-          out, skip, depth = [], False, 0
-          for l in lines:
-              if not skip and "selinux_binder_" in l and "(" in l:
-                  skip = True
-                  depth = l.count("{") - l.count("}")
-                  continue
-              if skip:
-                  depth += l.count("{") - l.count("}")
-                  if depth <= 0 and "}" in l:
-                      skip = False
-                  continue
-              if ".binder_" in l:
-                  continue
-              out.append(l)
-          open(p, "w").writelines(out)
-          '
-          ln -sfn arm-eabi-4.8 prebuilts/gcc/linux-x86/arm/arm-eabi-4.7 && source build/envsetup.sh
+          # This native CM12.1 kernel does not need the previous blanket SELinux hook deletion.
+          cp device/samsung/kyleve/kernel/kyleve_boot58_defconfig kernel/samsung/kyleve/arch/arm/configs/
+          GCC_DIR=/mnt/rom/prebuilts/gcc/linux-x86/arm/arm-eabi-4.7
+          git clone --depth 1 --branch android-4.4.4_r2 https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-eabi-4.7 "$GCC_DIR"
+          test ! -L "$GCC_DIR"
+          "$GCC_DIR/bin/arm-eabi-gcc" --version
+          "$GCC_DIR/bin/arm-eabi-gcc" -dumpversion | grep '^4\.7'
+          source build/envsetup.sh
           lunch cm_kyleve-userdebug
+          export KERNEL_TOOLCHAIN="$GCC_DIR/bin"
+          export PATH="$GCC_DIR/bin:$PATH"
           mka bacon
 
       - name: Verify boot ramdisk inputs
@@ -91,12 +81,17 @@ jobs:
           grep -x "CONFIG_MACH_HAWAII_SS_KYLEVE=y" "$CONFIG"
           grep -x "CONFIG_MACH_HAWAII_SS_KYLEVE_REV00=y" "$CONFIG"
           grep -x "CONFIG_LCD_HX8369_SUPPORT=y" "$CONFIG"
-          grep -x "CONFIG_SMP=y" "$CONFIG"
-          grep -x "CONFIG_SMP_ON_UP=y" "$CONFIG"
-          grep -x "CONFIG_NR_CPUS=2" "$CONFIG"
-          grep -x "CONFIG_TREE_PREEMPT_RCU=y" "$CONFIG"
+          grep -x "# CONFIG_SMP is not set" "$CONFIG"
+          grep -x "CONFIG_KERNEL_XZ=y" "$CONFIG"
+          grep -x "# CONFIG_BCM_AP_PANIC_ON_CPCRASH is not set" "$CONFIG"
+          grep -x "CONFIG_CGROUP_FREEZER=y" "$CONFIG"
+          grep -x "CONFIG_IKCONFIG_PROC=y" "$CONFIG"
+          grep -E 'LINUX_COMPILER.*4\.7' out/target/product/kyleve/obj/KERNEL_OBJ/include/generated/compile.h
+          ! grep -Eq "f2fs|formattable" "$ROOT/fstab.hawaii_ss_kyleve"
+          ! grep -Eq "cpu1/online|/sys/fs/selinux/enforce 0" "$ROOT/init.hawaii_ss_kyleve.rc"
           if grep -qx "CONFIG_MACH_HAWAII_SS_KYLEVESS=y" "$CONFIG"; then exit 1; fi
           sha256sum out/target/product/kyleve/boot.img
+          test "$(stat -c %s out/target/product/kyleve/boot.img)" -le 8388608
 
       - name: Upload Finished ROM Zip to Releases
         shell: bash
@@ -105,7 +100,7 @@ jobs:
         run: |
           ZIP=$(ls /mnt/rom/out/target/product/kyleve/lineage-12.1-*.zip | head -n 1)
           NAME=$(basename "$ZIP")
-          TAG="cm12.1-kyleve-smp-${{ github.run_number }}"
+          TAG="cm12.1-kyleve-native-cm121-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
           RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
