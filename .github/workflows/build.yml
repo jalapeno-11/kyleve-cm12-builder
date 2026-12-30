@@ -1,6 +1,9 @@
-name: Build CM12.1 for GT-S7392 (kyleve)
+name: Experimental AOSP 5.1.1 r38 for GT-S7392
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - test/aosp-5.1-kyleve
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -15,7 +18,7 @@ jobs:
           mkdir -p /mnt/rom
           df -h /mnt/rom
 
-      - name: Install CM12.1 Build Packages
+      - name: Install legacy Android 5.1 build packages
         run: |
           
           dpkg --add-architecture i386
@@ -24,7 +27,7 @@ jobs:
           apt-get update -o Acquire::Check-Valid-Until=false
           apt-get install -y --force-yes bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-gplv2-dev lib32z1-dev libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python wget patch openjdk-7-jdk && java -version
 
-      - name: Sync CM12.1 Source & kyleve Trees
+      - name: Sync Google AOSP 5.1.1 r38 and Kyleve trees
         working-directory: /mnt/rom
         run: |
           git config --global user.name "jalapeno-11"
@@ -32,57 +35,106 @@ jobs:
           git config --global color.ui false
           git clone https://github.com/GerritCodeReview/git-repo -b repo-1 /tmp/git-repo && cp /tmp/git-repo/repo /usr/local/bin/repo
           chmod a+x /usr/local/bin/repo
-          repo init -u https://github.com/LineageOS/android.git -b cm-12.1 --depth=1 --repo-branch=repo-1 --no-repo-verify
+          repo init -u https://android.googlesource.com/platform/manifest -b android-5.1.1_r38 --depth=1 --repo-branch=repo-1 --no-repo-verify
           mkdir -p .repo/local_manifests
           cat << 'XML' > .repo/local_manifests/roomservice.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
-            <project name="jalapeno-11/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
-            <project name="jalapeno-11/kernel_samsung_kyleve" path="kernel/samsung/kyleve" remote="github" revision="cm-12.1" />
+            <remote name="github" fetch="https://github.com/" />
+            <project name="eduardoclasheiro/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
             <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
             <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
           </manifest>
           XML
           repo sync -c --no-tags --no-clone-bundle -j$(nproc)
 
-      - name: Apply PATCH_CM-12.1.diff & Build ROM
+      - name: Adapt native Kyleve device tree to AOSP
         shell: bash
         working-directory: /mnt/rom
         run: |
-          patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
-          
-          python -c '
-          p = "kernel/samsung/kyleve/security/selinux/hooks.c"
-          lines = open(p).readlines()
-          out, skip, depth = [], False, 0
-          for l in lines:
-              if not skip and "selinux_binder_" in l and "(" in l:
-                  skip = True
-                  depth = l.count("{") - l.count("}")
-                  continue
-              if skip:
-                  depth += l.count("{") - l.count("}")
-                  if depth <= 0 and "}" in l:
-                      skip = False
-                  continue
-              if ".binder_" in l:
-                  continue
-              out.append(l)
-          open(p, "w").writelines(out)
-          '
-          ln -sfn arm-eabi-4.8 prebuilts/gcc/linux-x86/arm/arm-eabi-4.7 && source build/envsetup.sh
-          lunch cm_kyleve-userdebug
-          mka bacon
+          test -s device/samsung/kyleve/kernel/zImage
+          python <<'PY'
+          import os, re
+          base = 'device/samsung/kyleve/'
+          p = base + 'device_kyleve.mk'
+          s = open(p).read()
+          s = re.sub(r'(?m)^\s*cm\.updater\.uri=.*?\\\n', '', s)
+          # Retain core AOSP telephony but omit CM's custom RIL class for initial boot.
+          s = re.sub(r'(?m)^\s*ro\.telephony\.ril_class=.*?\\\n', '', s)
+          s = s.replace('persist.radio.multisim.config=dsds', 'persist.radio.multisim.config=none')
+          codec_dir = 'frameworks/av/media/libstagefright/data/'
+          pxml = base + 'configs/media_codecs.xml'
+          xml = open(pxml).read()
+          # Remove CM's FFmpeg plugin entries: they are not present in vanilla AOSP.
+          xml = re.sub(r'<MediaCodec\s+name="OMX\.ffmpeg\.[^"]+"[^>]*>.*?</MediaCodec>', '', xml, flags=re.S)
+          xml = re.sub(r'<Include\s+href="media_codecs_ffmpeg\.xml"\s*/>', '', xml)
+          for name in ('media_codecs_google_audio.xml', 'media_codecs_google_telephony.xml', 'media_codecs_google_video_le.xml'):
+              if not os.path.exists(codec_dir + name):
+                  if name == 'media_codecs_google_video_le.xml' and os.path.exists(codec_dir + 'media_codecs_google_video.xml'):
+                      s = s.replace(name, 'media_codecs_google_video.xml')
+                      xml = xml.replace(name, 'media_codecs_google_video.xml')
+                  else:
+                      s = re.sub(r'(?m)^.*' + re.escape(name) + r'.*\\\n', '', s)
+                      xml = re.sub(r'<Include\s+href="' + re.escape(name) + r'"\s*/>', '', xml)
+          open(p, 'w').write(s)
+          open(pxml, 'w').write(xml)
+          p = base + 'BoardConfig.mk'
+          s = open(p).read()
+          for key in ('BOARD_HARDWARE_CLASS', 'BOARD_RIL_CLASS'):
+              s = re.sub(r'(?m)^' + key + r'\s*:=.*\n', '', s)
+          open(p, 'w').write(s)
+          # Keep device-specific init commands and remove the missing CM init import.
+          p = base + 'rootdir/init.rc'
+          s = open(p).read().replace('import /init.cm.rc\n', '')
+          open(p, 'w').write(s)
+          # AOSP does not provide CM-specific product definitions.
+          open(base + 'aosp_kyleve.mk', 'w').write("""$(call inherit-product, device/samsung/kyleve/device_kyleve.mk)
+          PRODUCT_DEVICE := kyleve
+          PRODUCT_NAME := aosp_kyleve
+          PRODUCT_BRAND := samsung
+          PRODUCT_MANUFACTURER := samsung
+          PRODUCT_MODEL := GT-S7392
+          PRODUCT_CHARACTERISTICS := phone
+          """)
+          open(base + 'AndroidProducts.mk', 'w').write('PRODUCT_MAKEFILES := $(LOCAL_DIR)/aosp_kyleve.mk\n')
+          open(base + 'vendorsetup.sh', 'w').write('add_lunch_combo aosp_kyleve-userdebug\n')
+          raw = open(base + 'PATCH_CM-12.1.diff').read()
+          parts = re.split(r'(?=^diff -ur )', raw, flags=re.M)
+          paths = ('external/icu/', 'external/sepolicy/', 'frameworks/av/',
+                   'frameworks/native/', 'hardware/broadcom/libbt/', 'system/core/libnetutils/',
+                   'bootable/recovery/uncrypt/')
+          keep = [x for x in parts if x.startswith('diff -ur a/') and x.splitlines()[0].split()[2][2:].startswith(paths)]
+          assert keep
+          open('/tmp/aosp-kyleve-hardware.diff', 'w').write(''.join(keep))
+          PY
+          if ! patch --batch --forward -p1 --no-backup-if-mismatch < /tmp/aosp-kyleve-hardware.diff; then
+            echo "::warning::Some CM compatibility hunks did not apply to AOSP; inspect rejects."
+            find . -name '*.rej' -print
+          fi
+
+      - name: Build vanilla AOSP 5.1.1 OTA
+        shell: bash
+        working-directory: /mnt/rom
+        run: |
+          source build/envsetup.sh
+          lunch aosp_kyleve-userdebug
+          make -j$(nproc) otapackage WITH_DEXPREOPT=false
+          test -s out/target/product/kyleve/boot.img
 
       - name: Upload Finished ROM Zip to Releases
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ZIP=$(ls /mnt/rom/out/target/product/kyleve/lineage-12.1-*.zip | head -n 1)
+          ZIP=""
+          for candidate in /mnt/rom/out/target/product/kyleve/aosp_kyleve-ota-*.zip /mnt/rom/out/target/product/kyleve/*-ota-*.zip; do
+            if [ -f "$candidate" ]; then ZIP="$candidate"; break; fi
+          done
+          test -n "$ZIP" && test -s "$ZIP"
+          sha256sum "$ZIP"
           NAME=$(basename "$ZIP")
-          TAG="cm12.1-kyleve-${{ github.run_number }}"
+          TAG="aosp-5.1-r38-kyleve-test-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
-          RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":false}")
+          RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
           curl -f -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/zip" --data-binary @"$ZIP" "${UPLOAD_URL}?name=${NAME}"
