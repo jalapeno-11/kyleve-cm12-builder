@@ -1,4 +1,4 @@
-name: Build CM12.1 for GT-S7392 (native KYLEVE test)
+name: Build CM12.1 for GT-S7392 (native KYLEVE SMP test)
 on:
   workflow_dispatch:
 jobs:
@@ -38,7 +38,7 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
             <project name="jalapeno-11/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="bootfix-native-kyleve" />
-            <project name="jalapeno-11/kernel_samsung_kyleve" path="kernel/samsung/kyleve" remote="github" revision="bootfix-native-kyleve" />
+            <project name="jalapeno-11/kernel_samsung_kyleve" path="kernel/samsung/kyleve" remote="github" revision="bootfix-native-smp" />
             <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
             <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
           </manifest>
@@ -47,7 +47,7 @@ jobs:
           git -C device/samsung/kyleve rev-parse HEAD
           git -C kernel/samsung/kyleve rev-parse HEAD
           test "$(git -C device/samsung/kyleve rev-parse HEAD)" = 04e0df0c7c046540fc9fd1d18b62dfcfbe8b6323
-          test "$(git -C kernel/samsung/kyleve rev-parse HEAD)" = bf013cd5809a607c6961ffb19285288ac930818d
+          test "$(git -C kernel/samsung/kyleve rev-parse HEAD)" = a1d0179ed7e74c59d1eabffb49719c3433f3d860
 
       - name: Apply PATCH_CM-12.1.diff & Build ROM
         shell: bash
@@ -91,6 +91,10 @@ jobs:
           grep -x "CONFIG_MACH_HAWAII_SS_KYLEVE=y" "$CONFIG"
           grep -x "CONFIG_MACH_HAWAII_SS_KYLEVE_REV00=y" "$CONFIG"
           grep -x "CONFIG_LCD_HX8369_SUPPORT=y" "$CONFIG"
+          grep -x "CONFIG_SMP=y" "$CONFIG"
+          grep -x "CONFIG_SMP_ON_UP=y" "$CONFIG"
+          grep -x "CONFIG_NR_CPUS=2" "$CONFIG"
+          grep -x "CONFIG_TREE_PREEMPT_RCU=y" "$CONFIG"
           if grep -qx "CONFIG_MACH_HAWAII_SS_KYLEVESS=y" "$CONFIG"; then exit 1; fi
           sha256sum out/target/product/kyleve/boot.img
 
@@ -101,7 +105,7 @@ jobs:
         run: |
           ZIP=$(ls /mnt/rom/out/target/product/kyleve/lineage-12.1-*.zip | head -n 1)
           NAME=$(basename "$ZIP")
-          TAG="cm12.1-kyleve-native-${{ github.run_number }}"
+          TAG="cm12.1-kyleve-smp-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
           RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
