@@ -1,6 +1,9 @@
-name: Build CM12.1 for GT-S7392 (kyleve)
+name: Eduardo kylevess + original source kernel test
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - test/eduardo-kylevess-source-kernel
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -37,52 +40,79 @@ jobs:
           cat << 'XML' > .repo/local_manifests/roomservice.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
-            <project name="jalapeno-11/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
-            <project name="jalapeno-11/kernel_samsung_kyleve" path="kernel/samsung/kyleve" remote="github" revision="cm-12.1" />
+            <project name="eduardoclasheiro/android_device_samsung_kylevess" path="device/samsung/kylevess" remote="github" revision="cm-12.1" />
+            <project name="eduardoclasheiro/android_kernel_samsung_kylevexx" path="kernel/samsung/kylevexx" remote="github" revision="cm-11.0" />
             <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
             <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
           </manifest>
           XML
           repo sync -c --no-tags --no-clone-bundle -j$(nproc)
 
-      - name: Apply PATCH_CM-12.1.diff & Build ROM
+      - name: Configure original source kernel and GT-S7392 hardware aliases
         shell: bash
         working-directory: /mnt/rom
         run: |
-          patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
-          
-          python -c '
-          p = "kernel/samsung/kyleve/security/selinux/hooks.c"
-          lines = open(p).readlines()
-          out, skip, depth = [], False, 0
-          for l in lines:
-              if not skip and "selinux_binder_" in l and "(" in l:
-                  skip = True
-                  depth = l.count("{") - l.count("}")
-                  continue
-              if skip:
-                  depth += l.count("{") - l.count("}")
-                  if depth <= 0 and "}" in l:
-                      skip = False
-                  continue
-              if ".binder_" in l:
-                  continue
-              out.append(l)
-          open(p, "w").writelines(out)
-          '
-          ln -sfn arm-eabi-4.8 prebuilts/gcc/linux-x86/arm/arm-eabi-4.7 && source build/envsetup.sh
-          lunch cm_kyleve-userdebug
-          mka bacon
+          test -s kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_cyanogenmod_defconfig
+          python <<'PY'
+          import re
+          base = 'device/samsung/kylevess/'
+          p = base + 'BoardConfig.mk'
+          s = open(p).read()
+          # Use the GT-S7392 hardware defconfig, not an unrelated board.
+          s, n = re.subn(r'(?m)^TARGET_PREBUILT_KERNEL[^\n]*\nPRODUCT_COPY_FILES \+= \\\n(?:[^\n]*\\\n)*[^\n]*\n', 'TARGET_KERNEL_SOURCE := kernel/samsung/kylevexx\nTARGET_KERNEL_CONFIG := bcm21664_hawaii_ss_kyleve_rev00_cyanogenmod_defconfig\nTARGET_KERNEL_CUSTOM_TOOLCHAIN := arm-eabi-4.8\n', s, count=1)
+          assert n == 1, 'Expected prebuilt kernel/module block missing'
+          s, n = re.subn(r'(?m)^TARGET_CPU_SMP\s*:=.*$', 'TARGET_CPU_SMP := true', s, count=1)
+          assert n == 1
+          s, n = re.subn(r'(?m)^TARGET_OTA_ASSERT_DEVICE\s*:=.*$', 'TARGET_OTA_ASSERT_DEVICE := kyleve,S7392,GT-S7392', s, count=1)
+          assert n == 1
+          open(p, 'w').write(s)
+          # Kernel reports hawaii_ss_kyleve; include the exact filenames init
+          # and ueventd expect while retaining single-SIM original files.
+          p = base + 'device_kylevess.mk'
+          s = open(p).read()
+          s = s.replace('PRODUCT_MODEL := GT-S7390', 'PRODUCT_MODEL := GT-S7392')
+          for kind in ('init', 'ueventd', 'fstab'):
+              ext = '.rc' if kind != 'fstab' else ''
+              src = kind + '.hawaii_ss_kylevess' + ext
+              dst = kind + '.hawaii_ss_kyleve' + ext
+              s += '\nPRODUCT_COPY_FILES += device/samsung/kylevess/rootdir/%s:root/%s\n' % (src, dst)
+          open(p, 'w').write(s)
+          p = base + 'cm.mk'
+          s = open(p).read().replace('PRODUCT_MODEL := GT-S7390', 'PRODUCT_MODEL := GT-S7392')
+          open(p, 'w').write(s)
+          PY
+          grep -E '^(TARGET_KERNEL_|TARGET_CPU_SMP|TARGET_OTA_ASSERT_DEVICE)' device/samsung/kylevess/BoardConfig.mk
+
+      - name: Apply original compatibility patch and build
+        shell: bash
+        working-directory: /mnt/rom
+        run: |
+          if ! patch --batch --forward -p1 --no-backup-if-mismatch < device/samsung/kylevess/PATCH_CM-12.1.diff; then
+            echo "::warning::Original compatibility patch had rejects; review the build log."
+            find . -name '*.rej' -print
+          fi
+          source build/envsetup.sh
+          lunch cm_kylevess-userdebug
+          mka bacon WITH_DEXPREOPT=false
+          test -s out/target/product/kylevess/boot.img
+          for file in libtiming.so libh264_dummy_enc.so libmpeg4_enc_sp.so; do
+            test -s "out/target/product/kylevess/system/lib/$file" || exit 1
+          done
 
       - name: Upload Finished ROM Zip to Releases
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ZIP=$(ls /mnt/rom/out/target/product/kyleve/lineage-12.1-*.zip | head -n 1)
+          ZIP=""
+          for candidate in /mnt/rom/out/target/product/kylevess/lineage-12.1-*.zip /mnt/rom/out/target/product/kylevess/cm-12.1-*.zip; do
+            if [ -f "$candidate" ]; then ZIP="$candidate"; break; fi
+          done
+          test -n "$ZIP" && test -s "$ZIP"
+          sha256sum "$ZIP"
           NAME=$(basename "$ZIP")
-          TAG="cm12.1-kyleve-${{ github.run_number }}"
+          TAG="eduardo-kylevess-source-kernel-test-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
-          RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":false}")
+          RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
           curl -f -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/zip" --data-binary @"$ZIP" "${UPLOAD_URL}?name=${NAME}"
