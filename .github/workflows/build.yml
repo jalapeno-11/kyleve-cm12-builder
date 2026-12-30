@@ -1,6 +1,9 @@
-name: Build CM12.1 for GT-S7392 (kyleve)
+name: Eduardo original CM12.1 + V3 boot test
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - test/eduardo-original-v3
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -37,52 +40,46 @@ jobs:
           cat << 'XML' > .repo/local_manifests/roomservice.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
-            <project name="jalapeno-11/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
-            <project name="jalapeno-11/kernel_samsung_kyleve" path="kernel/samsung/kyleve" remote="github" revision="cm-12.1" />
+            <project name="eduardoclasheiro/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
             <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
             <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
           </manifest>
           XML
           repo sync -c --no-tags --no-clone-bundle -j$(nproc)
 
-      - name: Apply PATCH_CM-12.1.diff & Build ROM
+      - name: Apply original device compatibility patch and build system
         shell: bash
         working-directory: /mnt/rom
         run: |
-          patch -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff || true
-          
-          python -c '
-          p = "kernel/samsung/kyleve/security/selinux/hooks.c"
-          lines = open(p).readlines()
-          out, skip, depth = [], False, 0
-          for l in lines:
-              if not skip and "selinux_binder_" in l and "(" in l:
-                  skip = True
-                  depth = l.count("{") - l.count("}")
-                  continue
-              if skip:
-                  depth += l.count("{") - l.count("}")
-                  if depth <= 0 and "}" in l:
-                      skip = False
-                  continue
-              if ".binder_" in l:
-                  continue
-              out.append(l)
-          open(p, "w").writelines(out)
-          '
-          ln -sfn arm-eabi-4.8 prebuilts/gcc/linux-x86/arm/arm-eabi-4.7 && source build/envsetup.sh
+          test -s device/samsung/kyleve/kernel/zImage
+          # Keep the original prebuilt kernel for the base ROM. The matching
+          # Antigravity V3 boot + dhd.ko ZIP is flashed separately in recovery.
+          if ! patch --batch --forward -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff; then
+            echo "::warning::Original compatibility patch had rejects; review the build log."
+            find . -name '*.rej' -print
+          fi
+          source build/envsetup.sh
           lunch cm_kyleve-userdebug
-          mka bacon
+          # Avoid the prior system partition size failure. ART compiles on first boot.
+          mka bacon WITH_DEXPREOPT=false
+          for file in libtiming.so libh264_dummy_enc.so libmpeg4_enc_sp.so; do
+            test -s "out/target/product/kyleve/system/lib/$file" || exit 1
+          done
 
       - name: Upload Finished ROM Zip to Releases
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ZIP=$(ls /mnt/rom/out/target/product/kyleve/lineage-12.1-*.zip | head -n 1)
+          ZIP=""
+          for candidate in /mnt/rom/out/target/product/kyleve/lineage-12.1-*.zip /mnt/rom/out/target/product/kyleve/cm-12.1-*.zip; do
+            if [ -f "$candidate" ]; then ZIP="$candidate"; break; fi
+          done
+          test -n "$ZIP" && test -s "$ZIP"
+          sha256sum "$ZIP"
           NAME=$(basename "$ZIP")
-          TAG="cm12.1-kyleve-${{ github.run_number }}"
+          TAG="eduardo-original-v3-test-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
-          RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":false}")
+          RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
           curl -f -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/zip" --data-binary @"$ZIP" "${UPLOAD_URL}?name=${NAME}"
