@@ -87,8 +87,8 @@ jobs:
           grep -x "CONFIG_CGROUP_FREEZER=y" "$CONFIG"
           grep -x "CONFIG_IKCONFIG_PROC=y" "$CONFIG"
           grep -E 'LINUX_COMPILER.*4\.7' out/target/product/kyleve/obj/KERNEL_OBJ/include/generated/compile.h
-          ! grep -Eq "f2fs|formattable" "$ROOT/fstab.hawaii_ss_kyleve"
-          ! grep -Eq "cpu1/online|/sys/fs/selinux/enforce 0" "$ROOT/init.hawaii_ss_kyleve.rc"
+          if grep -Eq "f2fs|formattable" "$ROOT/fstab.hawaii_ss_kyleve"; then exit 1; fi
+          if grep -Eq "cpu1/online|/sys/fs/selinux/enforce 0" "$ROOT/init.hawaii_ss_kyleve.rc"; then exit 1; fi
           if grep -qx "CONFIG_MACH_HAWAII_SS_KYLEVESS=y" "$CONFIG"; then exit 1; fi
           sha256sum out/target/product/kyleve/boot.img
           test "$(stat -c %s out/target/product/kyleve/boot.img)" -le 8388608
