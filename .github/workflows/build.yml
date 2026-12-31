@@ -92,7 +92,7 @@ jobs:
                       if (ret)
                           return ret;''')
           change(drv,'ret = cpufreq_register_driver(&kona_cpufreq_driver);\n\n\n\treturn count;','ret = cpufreq_register_driver(&kona_cpufreq_driver);\n\tif (ret)\n\t\treturn ret;\n\tif (profile_error)\n\t\treturn profile_error;\n\treturn count;')
-          change(drv,'debugfs_create_file("config_ops_set", S_IRUSR,','debugfs_create_file("config_ops_set", S_IRUSR | S_IWUSR,')
+          change(drv,'("config_ops_set", S_IRUSR,','("config_ops_set", S_IRUSR | S_IWUSR,')
           if mhz==1500:
               # No 1.5GHz LUT exists. On explicit opt-in, reuse the existing
               # 1.2GHz voltage profile, retaining AVS checks; no new voltages.
