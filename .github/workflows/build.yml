@@ -1,9 +1,9 @@
-name: Eduardo original CM12.1 + V3 boot test
+name: GT-S7392 CM12.1 with konfigurare native 3.4.5 kernel
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/eduardo-original-v3
+      - test/konfigurare-kernel-cm121
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -25,7 +25,7 @@ jobs:
           echo "deb http://archive.debian.org/debian jessie main" > /etc/apt/sources.list
           echo "deb http://archive.debian.org/debian-security jessie/updates main" >> /etc/apt/sources.list
           apt-get update -o Acquire::Check-Valid-Until=false
-          apt-get install -y --force-yes bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-gplv2-dev lib32z1-dev libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python wget patch openjdk-7-jdk && java -version
+          apt-get install -y --force-yes bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-gplv2-dev lib32z1-dev libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop xz-utils pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python wget patch openjdk-7-jdk && java -version
 
       - name: Sync CM12.1 Source & kyleve Trees
         working-directory: /mnt/rom
@@ -41,19 +41,31 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
             <project name="eduardoclasheiro/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
+            <project name="konfigurare/android_kernel_samsung_kylevexx" path="kernel/samsung/kylevexx" remote="github" revision="cm-13.0" />
             <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
             <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
           </manifest>
           XML
           repo sync -c --no-tags --no-clone-bundle -j$(nproc)
 
-      - name: Apply original device compatibility patch and build system
+      - name: Select native GT-S7392 kernel and build CM12.1
         shell: bash
         working-directory: /mnt/rom
         run: |
-          test -s device/samsung/kyleve/kernel/zImage
-          # Keep the original prebuilt kernel for the base ROM. The matching
-          # Antigravity V3 boot + dhd.ko ZIP is flashed separately in recovery.
+          test -s kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
+          git -C kernel/samsung/kylevexx rev-parse HEAD
+          # Use original dual-SIM device tree; replace only the prebuilt kernel and old modules.
+          python <<'PY'
+          import re
+          p = 'device/samsung/kyleve/BoardConfig.mk'
+          s = open(p).read()
+          s, n = re.subn(r'(?m)^TARGET_PREBUILT_KERNEL[^\n]*\nPRODUCT_COPY_FILES \+= \\\n(?:[^\n]*\\\n)*[^\n]*\n', 'TARGET_KERNEL_SOURCE := kernel/samsung/kylevexx\nTARGET_KERNEL_CONFIG := bcm21664_hawaii_ss_kyleve_rev00_defconfig\nTARGET_KERNEL_CUSTOM_TOOLCHAIN := arm-eabi-4.8\n', s, count=1)
+          assert n == 1, 'Expected original prebuilt kernel block'
+          open(p, 'w').write(s)
+          PY
+          grep -E '^(TARGET_KERNEL_|TARGET_OTA_ASSERT_DEVICE)' device/samsung/kyleve/BoardConfig.mk
+          grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
+          grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
           if ! patch --batch --forward -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff; then
             echo "::warning::Original compatibility patch had rejects; review the build log."
             find . -name '*.rej' -print
@@ -62,6 +74,10 @@ jobs:
           lunch cm_kyleve-userdebug
           # Avoid the prior system partition size failure. ART compiles on first boot.
           mka bacon WITH_DEXPREOPT=false
+          test -s out/target/product/kyleve/boot.img
+          test "$(stat -c %s out/target/product/kyleve/boot.img)" -le 8388608
+          test -s out/target/product/kyleve/system/lib/modules/dhd.ko
+          sha256sum out/target/product/kyleve/boot.img
           for file in libtiming.so libh264_dummy_enc.so libmpeg4_enc_sp.so; do
             test -s "out/target/product/kyleve/system/lib/$file" || exit 1
           done
@@ -78,7 +94,7 @@ jobs:
           test -n "$ZIP" && test -s "$ZIP"
           sha256sum "$ZIP"
           NAME=$(basename "$ZIP")
-          TAG="eduardo-original-v3-test-${{ github.run_number }}"
+          TAG="konfigurare-cm121-test-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
           RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
