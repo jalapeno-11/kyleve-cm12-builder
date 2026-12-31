@@ -42,6 +42,9 @@ jobs:
           grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' .config
           grep -Fx '# CONFIG_LCD_HX8369_CS02_SUPPORT is not set' .config
           grep -Fx '# CONFIG_BCM_AP_PANIC_ON_CPCRASH is not set' .config
+          # cp_abort is declared only with AP_PANIC_ON_CPCRASH; use the existing
+          # generic abort fallback in the other configuration.
+          python -c 'p="drivers/char/broadcom/modem/ipc/ipc_crashsupport.c"; s=open(p).read(); a="#ifdef CONFIG_SEC_DEBUG\n\t\tcp_abort();"; b="#if defined(CONFIG_BCM_AP_PANIC_ON_CPCRASH) && defined(CONFIG_SEC_DEBUG)\n\t\tcp_abort();"; assert s.count(a)==2; open(p,"w").write(s.replace(a,b))'
           make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" -j$(nproc) zImage modules
           test -s arch/arm/boot/zImage
           mkdir -p /mnt/kernel-package/modules
