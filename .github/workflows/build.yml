@@ -1,9 +1,9 @@
-name: GT-S7392 CM12.1 with konfigurare native 3.4.5 kernel
+name: GT-S7392 CM12.1 SiniTurk trees and konfigurare kernel
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/konfigurare-kernel-cm121
+      - test/siniturk-trees-konfigurare
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -40,9 +40,9 @@ jobs:
           cat << 'XML' > .repo/local_manifests/roomservice.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
-            <project name="eduardoclasheiro/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
+            <project name="SiniTurk/android_device_kylevexx" path="device/samsung/kylevexx" remote="github" revision="cm-12.1" />
             <project name="konfigurare/android_kernel_samsung_kylevexx" path="kernel/samsung/kylevexx" remote="github" revision="cm-13.0" />
-            <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
+            <project name="SiniTurk/android_vendor_samsung_kyleve" path="vendor/samsung/kyleve" remote="github" revision="cm-12.1" />
             <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
           </manifest>
           XML
@@ -54,20 +54,30 @@ jobs:
         run: |
           test -s kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
           git -C kernel/samsung/kylevexx rev-parse HEAD
-          # Use original dual-SIM device tree; replace only the prebuilt kernel and old modules.
+          # Correct stale path references in the original SiniTurk device tree.
           python <<'PY'
-          import re
-          p = 'device/samsung/kyleve/BoardConfig.mk'
-          s = open(p).read()
-          s, n = re.subn(r'(?m)^TARGET_PREBUILT_KERNEL[^\n]*\nPRODUCT_COPY_FILES \+= \\\n(?:[^\n]*\\\n)*[^\n]*\n', 'TARGET_KERNEL_SOURCE := kernel/samsung/kylevexx\nTARGET_KERNEL_CONFIG := bcm21664_hawaii_ss_kyleve_rev00_defconfig\nTARGET_KERNEL_CUSTOM_TOOLCHAIN := arm-eabi-4.8\n', s, count=1)
-          assert n == 1, 'Expected original prebuilt kernel block'
-          open(p, 'w').write(s)
+          import os
+          base='device/samsung/kylevexx/kyleve/'
+          p=base+'BoardConfig.mk'
+          s=open(p).read().replace('vendor/samsung/kylevexx/BoardConfigVendor.mk','vendor/samsung/kyleve/BoardConfigVendor.mk').replace('device/samsung/kyleve/','device/samsung/kylevexx/kyleve/').replace('arm-eabi-4.6','arm-eabi-4.8')
+          # Retain Kyleve boot image layout and its original 8 MiB boot partition limit.
+          s += '\nBOARD_MKBOOTIMG_ARGS := --kernel_offset 0x00008000 --ramdisk_offset 0x01000000 --tags_offset 0x00000100\n'
+          open(p,'w').write(s)
+          p=base+'device_kyleve.mk'
+          s=open(p).read().replace('vendor/samsung/kylevexx/kylevexx/kylevexx-common-vendor.mk','vendor/samsung/kyleve/kyleve-common-vendor.mk').replace('hawaii_ss_kylevexx','hawaii_ss_kyleve')
+          assert 'vendor/samsung/kyleve/kyleve-common-vendor.mk' in s
+          open(p,'w').write(s)
+          p=base+'AndroidProducts.mk'
+          if not os.path.exists(p):
+              open(p,'w').write('PRODUCT_MAKEFILES := $(LOCAL_DIR)/cm.mk\n')
           PY
-          grep -E '^(TARGET_KERNEL_|TARGET_OTA_ASSERT_DEVICE)' device/samsung/kyleve/BoardConfig.mk
+          test -s vendor/samsung/kyleve/kyleve-common-vendor.mk
+          test -s device/samsung/kylevexx/kyleve/ramdisk/init.hawaii_ss_kyleve.rc
+          test -s device/samsung/kylevexx/kyleve/ramdisk/fstab.hawaii_ss_kyleve
           grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
           grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          if ! patch --batch --forward -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff; then
-            echo "::warning::Original compatibility patch had rejects; review the build log."
+          if ! patch --batch --forward -p1 --no-backup-if-mismatch < device/samsung/kylevexx/kyleve/patch/patch.diff; then
+            echo "::warning::Original SiniTurk patch had rejects; review the build log."
             find . -name '*.rej' -print
           fi
           source build/envsetup.sh
@@ -78,9 +88,6 @@ jobs:
           test "$(stat -c %s out/target/product/kyleve/boot.img)" -le 8388608
           test -s out/target/product/kyleve/system/lib/modules/dhd.ko
           sha256sum out/target/product/kyleve/boot.img
-          for file in libtiming.so libh264_dummy_enc.so libmpeg4_enc_sp.so; do
-            test -s "out/target/product/kyleve/system/lib/$file" || exit 1
-          done
 
       - name: Upload Finished ROM Zip to Releases
         shell: bash
@@ -94,7 +101,7 @@ jobs:
           test -n "$ZIP" && test -s "$ZIP"
           sha256sum "$ZIP"
           NAME=$(basename "$ZIP")
-          TAG="konfigurare-cm121-test-${{ github.run_number }}"
+          TAG="siniturk-konfigurare-cm121-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
           RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
