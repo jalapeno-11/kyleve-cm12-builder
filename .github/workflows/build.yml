@@ -1,9 +1,9 @@
-name: GT-S7392 CM12.1 with konfigurare native 3.4.5 kernel
+name: GT-S7392 build 66 enforcing only
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/konfigurare-kernel-cm121
+      - test/build66-enforcing-only
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -70,6 +70,8 @@ jobs:
             echo "::warning::Original compatibility patch had rejects; review the build log."
             find . -name '*.rej' -print
           fi
+          # Only functional change versus successful build #66.
+          python -c 'p="device/samsung/kyleve/rootdir/init.hawaii_ss_kyleve.rc"; s=open(p).read(); line="    write /sys/fs/selinux/enforce 0\n"; assert s.count(line)==1; open(p,"w").write(s.replace(line,"",1))'
           source build/envsetup.sh
           lunch cm_kyleve-userdebug
           # Avoid the prior system partition size failure. ART compiles on first boot.
@@ -94,7 +96,7 @@ jobs:
           test -n "$ZIP" && test -s "$ZIP"
           sha256sum "$ZIP"
           NAME=$(basename "$ZIP")
-          TAG="konfigurare-cm121-test-${{ github.run_number }}"
+          TAG="build66-enforcing-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
           RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
