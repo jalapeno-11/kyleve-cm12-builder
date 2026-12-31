@@ -1,12 +1,12 @@
-name: Build #66 direct 1500 MHz Ondemand kernel
+name: Build #66 direct 1500 MHz Ondemand SIO kernel
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build66-kernel-oc15-ondemand
+      - test/build66-kernel-oc15-ondemand-sio
 jobs:
   kernel:
-    name: Direct kernel OC ${{ matrix.mhz }} MHz (Ondemand default)
+    name: Direct kernel OC ${{ matrix.mhz }} MHz (Ondemand and SIO defaults)
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -134,6 +134,9 @@ jobs:
               change(drv,'policy->max = 1200000; /* Disable OC by default */','policy->max = min(policy->cpuinfo.max_freq, 1500000U); /* Experimental OC enabled by default */')
               change(cfg,'CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y','# CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE is not set')
               change(cfg,'# CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND is not set','CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y')
+          # SIO is already implemented in this kernel; select it at build time.
+          change(cfg,'CONFIG_DEFAULT_CFQ=y','# CONFIG_DEFAULT_CFQ is not set\nCONFIG_IOSCHED_SIO=y\nCONFIG_DEFAULT_SIO=y')
+          change(cfg,'CONFIG_DEFAULT_IOSCHED="cfq"','CONFIG_DEFAULT_IOSCHED="sio"')
           PY
           git diff --check
           git diff > /tmp/oc/clock.patch
@@ -147,6 +150,9 @@ jobs:
           export ARCH=arm
           export CROSS_COMPILE=/tmp/oc/toolchain/bin/arm-eabi-
           make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" bcm21664_hawaii_ss_kyleve_rev00_defconfig
+          grep -Fx 'CONFIG_IOSCHED_SIO=y' .config
+          grep -Fx 'CONFIG_DEFAULT_SIO=y' .config
+          grep -Fx 'CONFIG_DEFAULT_IOSCHED="sio"' .config
           grep -Fx 'CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y' .config
           grep -Fx 'CONFIG_CPU_FREQ_GOV_ONDEMAND=y' .config
           grep -Fx 'CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE=y' .config
@@ -210,7 +216,7 @@ jobs:
                   z.writestr('META-INF/com/google/android/update-binary',updater)
                   z.writestr('META-INF/com/google/android/updater-script',edify)
                   z.writestr('boot.img',boot)
-          package('kyleve-build66-oc-'+mhz+'-ondemand-experimental.zip',rebuilt,'GT-S7392 1500 MHz Ondemand default: experimental')
+          package('kyleve-build66-oc-'+mhz+'-ondemand-sio-experimental.zip',rebuilt,'GT-S7392 1500 MHz Ondemand and SIO defaults: experimental')
           package('kyleve-build66-restore-stock-'+mhz+'.zip',old,'Restore original build 66 boot image')
           PY
           sha256sum *.zip boot-oc.img clock.patch
@@ -220,9 +226,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build66-kernel-oc-ondemand-$MAX_MHZ-${{ github.run_number }}"
+          TAG="build66-kernel-oc-ondemand-sio-$MAX_MHZ-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Kernel-only direct experiment. PLL configured at boot; Ondemand default with the available 1.5 GHz maximum enabled at boot. Factory frequency rating overridden; 1.2 GHz voltage LUT reused and unvalidated at 1.5 GHz. Original ROM and recovery untouched.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Kernel-only direct experiment. PLL configured at boot; Ondemand default with the available 1.5 GHz maximum enabled at boot. SIO is the default block I/O scheduler. Factory frequency rating overridden; 1.2 GHz voltage LUT reused and unvalidated at 1.5 GHz. Original ROM and recovery untouched.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in kyleve-build66-*.zip clock.patch; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
