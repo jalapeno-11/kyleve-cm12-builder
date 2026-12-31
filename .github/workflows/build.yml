@@ -1,101 +1,192 @@
-name: GT-S7392 CM12.1 with konfigurare native 3.4.5 kernel
+name: Build #66 experimental CPU clock kernels
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/konfigurare-kernel-cm121
+      - test/build66-kernel-oc
 jobs:
-  build:
+  kernel:
+    name: Kernel OC ${{ matrix.mhz }} MHz (stock boot, manual opt-in)
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mhz: [1200, 1500]
     container:
       image: debian:jessie
-      options: -v /mnt:/mnt
     permissions:
       contents: write
+    env:
+      MAX_MHZ: ${{ matrix.mhz }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Free Disk Space
+      - name: Install kernel build tools only
+        shell: bash
         run: |
-          mkdir -p /mnt/rom
-          df -h /mnt/rom
-
-      - name: Install CM12.1 Build Packages
-        run: |
-          
+          set -e
           dpkg --add-architecture i386
           echo "deb http://archive.debian.org/debian jessie main" > /etc/apt/sources.list
           echo "deb http://archive.debian.org/debian-security jessie/updates main" >> /etc/apt/sources.list
           apt-get update -o Acquire::Check-Valid-Until=false
-          apt-get install -y --force-yes bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-gplv2-dev lib32z1-dev libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop xz-utils pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python wget patch openjdk-7-jdk && java -version
+          apt-get install -y --force-yes bc bison build-essential ca-certificates curl flex gcc-multilib git lib32ncurses5-dev libssl-dev libncurses5-dev python3 unzip zip xz-utils lzop zlib1g-dev
 
-      - name: Sync CM12.1 Source & kyleve Trees
-        working-directory: /mnt/rom
-        run: |
-          git config --global user.name "jalapeno-11"
-          git config --global user.email "jalapeno-11@https://github.com"
-          git config --global color.ui false
-          git clone https://github.com/GerritCodeReview/git-repo -b repo-1 /tmp/git-repo && cp /tmp/git-repo/repo /usr/local/bin/repo
-          chmod a+x /usr/local/bin/repo
-          repo init -u https://github.com/LineageOS/android.git -b cm-12.1 --depth=1 --repo-branch=repo-1 --no-repo-verify
-          mkdir -p .repo/local_manifests
-          cat << 'XML' > .repo/local_manifests/roomservice.xml
-          <?xml version="1.0" encoding="UTF-8"?>
-          <manifest>
-            <project name="eduardoclasheiro/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
-            <project name="konfigurare/android_kernel_samsung_kylevexx" path="kernel/samsung/kylevexx" remote="github" revision="cm-13.0" />
-            <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
-            <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
-          </manifest>
-          XML
-          repo sync -c --no-tags --no-clone-bundle -j$(nproc)
-
-      - name: Select native GT-S7392 kernel and build CM12.1
+      - name: Retrieve immutable build66 release and kernel sources
         shell: bash
-        working-directory: /mnt/rom
         run: |
-          test -s kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          git -C kernel/samsung/kylevexx rev-parse HEAD
-          # Use original dual-SIM device tree; replace only the prebuilt kernel and old modules.
-          python <<'PY'
-          import re
-          p = 'device/samsung/kyleve/BoardConfig.mk'
-          s = open(p).read()
-          s, n = re.subn(r'(?m)^TARGET_PREBUILT_KERNEL[^\n]*\nPRODUCT_COPY_FILES \+= \\\n(?:[^\n]*\\\n)*[^\n]*\n', 'TARGET_KERNEL_SOURCE := kernel/samsung/kylevexx\nTARGET_KERNEL_CONFIG := bcm21664_hawaii_ss_kyleve_rev00_defconfig\nTARGET_KERNEL_CUSTOM_TOOLCHAIN := arm-eabi-4.8\n', s, count=1)
-          assert n == 1, 'Expected original prebuilt kernel block'
-          open(p, 'w').write(s)
+          set -e
+          mkdir -p /tmp/oc
+          cd /tmp/oc
+          curl -fsSL -H "Authorization: token $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/konfigurare-cm121-test-66" > release.json
+          python3 - <<'PY'
+          import json
+          release=json.load(open('release.json'))
+          a=[a for a in release['assets'] if a['name'].endswith('.zip')]
+          assert len(a)==1, a
+          open('asset_url','w').write(a[0]['url'])
           PY
-          grep -E '^(TARGET_KERNEL_|TARGET_OTA_ASSERT_DEVICE)' device/samsung/kyleve/BoardConfig.mk
-          grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          if ! patch --batch --forward -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff; then
-            echo "::warning::Original compatibility patch had rejects; review the build log."
-            find . -name '*.rej' -print
-          fi
-          source build/envsetup.sh
-          lunch cm_kyleve-userdebug
-          # Avoid the prior system partition size failure. ART compiles on first boot.
-          mka bacon WITH_DEXPREOPT=false
-          test -s out/target/product/kyleve/boot.img
-          test "$(stat -c %s out/target/product/kyleve/boot.img)" -le 8388608
-          test -s out/target/product/kyleve/system/lib/modules/dhd.ko
-          sha256sum out/target/product/kyleve/boot.img
-          for file in libtiming.so libh264_dummy_enc.so libmpeg4_enc_sp.so; do
-            test -s "out/target/product/kyleve/system/lib/$file" || exit 1
-          done
+          curl -fL --retry 3 -H "Authorization: token $GH_TOKEN" -H "Accept: application/octet-stream" "$(cat asset_url)" -o original-rom.zip
+          unzip -tq original-rom.zip
+          unzip -p original-rom.zip boot.img > original-boot.img
+          test -s original-boot.img
+          git clone --depth=1 --branch cm-13.0 https://github.com/konfigurare/android_kernel_samsung_kylevexx.git kernel
+          test "$(git -C kernel rev-parse HEAD)" = 5b037e4dea0c896c2a7b3020c8b1c8b65d29be84
+          git clone --depth=1 --branch android-5.1.1_r37 https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8 toolchain
+          /tmp/oc/toolchain/bin/arm-eabi-gcc --version
+          sha256sum original-boot.img
 
-      - name: Upload Finished ROM Zip to Releases
+      - name: Enable native PLL profile control with explicit opt-in
         shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ZIP=""
-          for candidate in /mnt/rom/out/target/product/kyleve/lineage-12.1-*.zip /mnt/rom/out/target/product/kyleve/cm-12.1-*.zip; do
-            if [ -f "$candidate" ]; then ZIP="$candidate"; break; fi
+          set -e
+          cd /tmp/oc/kernel
+          python3 - <<'PY'
+          import os
+          mhz=int(os.environ['MAX_MHZ'])
+          target={1200:2,1500:3}[mhz]
+          def change(p,old,new):
+              with open(p) as f:
+                  s=f.read()
+              assert s.count(old)==1, (p,old,s.count(old))
+              with open(p,'w') as f:
+                  f.write(s.replace(old,new,1))
+          cfg='arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig'
+          change(cfg,'# CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE is not set','CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE=y')
+          drv='arch/arm/plat-kona/kona_cpufreq.c'
+          change(drv,'#include <mach/pwr_mgr.h>','#include <mach/pwr_mgr.h>\n#ifdef CONFIG_KONA_AVS\n#include <mach/avs.h>\n#endif')
+          # Keep stock boot. Refuse invalid profile requests BEFORE unregistering cpufreq.
+          change(drv,'if (count > ARRAY_SIZE(input_str))\n\t\tlen = ARRAY_SIZE(input_str);','if (count >= ARRAY_SIZE(input_str))\n\t\tlen = ARRAY_SIZE(input_str) - 1;')
+          change(drv,'sscanf(&input_str[0], "%d", &pll_val);','''if (sscanf(&input_str[0], "%u", &pll_val) != 1)
+                      return -EINVAL;
+                  /* 1=stock; only the selected experimental profile is allowed. */
+                  if (pll_val != 1 && pll_val != %d)
+                      return -EINVAL;
+          #ifdef CONFIG_KONA_AVS
+                  if (pll_val != 1 && avs_get_ate_freq() != A9_FREQ_UNKNOWN &&
+                          avs_get_ate_freq() < A9_FREQ_1200_MHZ)
+                      return -EINVAL;
+          #endif''' % target)
+          change(drv,'int i, ret = 0;\n\n\tmemset(input_str','int i, ret = 0, profile_error = 0;\n\n\tmemset(input_str')
+          change(drv,'printk(KERN_ALERT "Unsuccesful Operation\\n");\n\t\treturn 0;','''printk(KERN_ALERT "OC profile failed; restoring original PLL\\n");
+                      profile_error = ret;
+                      ret = mach_config_a9_pll(1, 1);
+                      if (ret)
+                          return ret;''')
+          change(drv,'ret = cpufreq_register_driver(&kona_cpufreq_driver);\n\n\n\treturn count;','ret = cpufreq_register_driver(&kona_cpufreq_driver);\n\tif (ret)\n\t\treturn ret;\n\tif (profile_error)\n\t\treturn profile_error;\n\treturn count;')
+          change(drv,'debugfs_create_file("config_ops_set", S_IRUSR,','debugfs_create_file("config_ops_set", S_IRUSR | S_IWUSR,')
+          if mhz==1500:
+              # No 1.5GHz LUT exists. On explicit opt-in, reuse the existing
+              # 1.2GHz voltage profile, retaining AVS checks; no new voltages.
+              change('arch/arm/mach-hawaii/pm_params.c','case CONFIG_A9_PLL_3GHZ:\n\t\tfreq_id = A9_FREQ_1500_MHZ;','case CONFIG_A9_PLL_3GHZ:\n\t\t/* Experimental: use existing 1.2GHz voltage LUT, no added voltage. */\n\t\tfreq_id = A9_FREQ_1200_MHZ;')
+              change(drv,'char out_str[20];','char out_str[40];')
+              change(drv,'\treturn simple_read_from_buffer(user_buf, count, ppos,\n\t\t\tout_str, len);\n}\n\n__weak int mach_config_a9_pll','\telse if (kona_cpufreq->freq_map[kona_cpufreq->no_of_opps-1].cpu_freq >= 1490000 &&\n\t         kona_cpufreq->freq_map[kona_cpufreq->no_of_opps-1].cpu_freq <= 1500000)\n\t\tlen += snprintf(out_str+len, sizeof(out_str)-len, "1.5GHz experimental OPs Set\\n");\n\treturn simple_read_from_buffer(user_buf, count, ppos,\n\t\t\tout_str, len);\n}\n\n__weak int mach_config_a9_pll')
+          PY
+          git diff --check
+          git diff > /tmp/oc/clock.patch
+          cat /tmp/oc/clock.patch
+
+      - name: Compile kernel only
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc/kernel
+          export ARCH=arm
+          export CROSS_COMPILE=/tmp/oc/toolchain/bin/arm-eabi-
+          make bcm21664_hawaii_ss_kyleve_rev00_defconfig
+          grep -Fx 'CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE=y' .config
+          grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' .config
+          grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' .config
+          make -j"$(nproc)" zImage
+          test -s arch/arm/boot/zImage
+          cat include/config/kernel.release
+          test "$(cat include/config/kernel.release)" = "3.4.5t1+"
+          cp arch/arm/boot/zImage /tmp/oc/new-zImage
+
+      - name: Repack exact build66 ramdisk and create TWRP ZIPs
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc
+          python3 - <<'PY'
+          import hashlib, os, re, struct, zipfile
+          mhz=os.environ['MAX_MHZ']
+          old=open('original-boot.img','rb').read()
+          new=open('new-zImage','rb').read()
+          assert old[:8]==b'ANDROID!'
+          k,ka,r,ra,s,sa,t,p,d,u=struct.unpack_from('<10I',old,8)
+          assert p==4096 and k>0 and r>0
+          assert (ka,ra,t)==(0x82008000,0x83000000,0x82000100)
+          align=lambda n:(n+p-1)//p*p
+          read=lambda off,size:old[off:off+size]
+          kernel=read(p,k)
+          ro=p+align(k)
+          ramdisk=read(ro,r)
+          so=ro+align(r)
+          second=read(so,s)
+          do=so+align(s)
+          dt=read(do,d)
+          assert len(kernel)==k and len(ramdisk)==r and len(second)==s and len(dt)==d
+          def digest(kk):
+              h=hashlib.sha1()
+              for data in (kk,ramdisk,second):
+                  h.update(data);h.update(struct.pack('<I',len(data)))
+              if d:
+                  h.update(dt);h.update(struct.pack('<I',d))
+              return h.digest()
+          assert old[576:596]==digest(kernel), 'unexpected original boot header hash'
+          header=bytearray(old[:p])
+          struct.pack_into('<I',header,8,len(new))
+          header[576:596]=digest(new)
+          rebuilt=bytes(header)+new+b'\0'*(align(len(new))-len(new))+old[ro:]
+          assert len(rebuilt)<=8388608
+          assert rebuilt[p+align(len(new)):]==old[ro:]
+          with open('boot-oc.img','wb') as f:
+              f.write(rebuilt)
+          with zipfile.ZipFile('original-rom.zip') as z:
+              updater=z.read('META-INF/com/google/android/update-binary')
+              script=z.read('META-INF/com/google/android/updater-script').decode('utf-8')
+          partition='/dev/block/platform/sdhci.1/by-name/KERNEL'
+          assert partition in script, 'boot target missing from original updater script'
+          checks=['getprop("ro.product.device") == "kyleve"','getprop("ro.build.product") == "kyleve"','getprop("ro.product.device") == "GT-S7392"','getprop("ro.build.product") == "GT-S7392"','getprop("ro.product.device") == "S7392"','getprop("ro.build.product") == "S7392"']
+          def package(name,boot,label):
+              edify='ui_print("%s");\nassert(%s);\nassert(package_extract_file("boot.img", "%s"));\nui_print("Done. Reboot system.");\n' % (label,' || '.join(checks),partition)
+              with zipfile.ZipFile(name,'w',zipfile.ZIP_DEFLATED) as z:
+                  z.writestr('META-INF/com/google/android/update-binary',updater)
+                  z.writestr('META-INF/com/google/android/updater-script',edify)
+                  z.writestr('boot.img',boot)
+          package('kyleve-build66-oc-'+mhz+'-experimental.zip',rebuilt,'GT-S7392 kernel OC test: manual opt-in')
+          package('kyleve-build66-restore-stock-'+mhz+'.zip',old,'Restore original build 66 boot image')
+          PY
+          sha256sum *.zip boot-oc.img clock.patch
+
+      - name: Publish experimental kernel and exact rollback
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc
+          TAG="build66-kernel-oc-$MAX_MHZ-${{ github.run_number }}"
+          API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Kernel-only experiment. Boots stock; select PLL explicitly only after backup. 1500 MHz variant uses original 1200 MHz voltage LUT, unvalidated at 1500. Original ROM and recovery untouched.\"}")
+          UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
+          for file in kyleve-build66-*.zip clock.patch; do
+            curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
           done
-          test -n "$ZIP" && test -s "$ZIP"
-          sha256sum "$ZIP"
-          NAME=$(basename "$ZIP")
-          TAG="konfigurare-cm121-test-${{ github.run_number }}"
-          API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
-          RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
-          UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
-          curl -f -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/zip" --data-binary @"$ZIP" "${UPLOAD_URL}?name=${NAME}"
