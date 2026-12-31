@@ -111,11 +111,11 @@ jobs:
           cd /tmp/oc/kernel
           export ARCH=arm
           export CROSS_COMPILE=/tmp/oc/toolchain/bin/arm-eabi-
-          make bcm21664_hawaii_ss_kyleve_rev00_defconfig
+          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" bcm21664_hawaii_ss_kyleve_rev00_defconfig
           grep -Fx 'CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE=y' .config
           grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' .config
           grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' .config
-          make -j"$(nproc)" zImage
+          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" -j"$(nproc)" zImage
           test -s arch/arm/boot/zImage
           cat include/config/kernel.release
           test "$(cat include/config/kernel.release)" = "3.4.5t1+"
