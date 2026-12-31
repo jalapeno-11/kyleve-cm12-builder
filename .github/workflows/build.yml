@@ -75,7 +75,7 @@ jobs:
           change(drv,'#include <mach/pwr_mgr.h>','#include <mach/pwr_mgr.h>\n#ifdef CONFIG_KONA_AVS\n#include <mach/avs.h>\n#endif')
           # Keep stock boot. Refuse invalid profile requests BEFORE unregistering cpufreq.
           change(drv,'if (count > ARRAY_SIZE(input_str))\n\t\tlen = ARRAY_SIZE(input_str);','if (count >= ARRAY_SIZE(input_str))\n\t\tlen = ARRAY_SIZE(input_str) - 1;')
-          change(drv,'sscanf(&input_str[0], "%d", &pll_val);','''if (sscanf(&input_str[0], "%u", &pll_val) != 1)
+          change(drv,'sscanf(&input_str[0], "%d", &pll_val);','''if (sscanf(&input_str[0], "%%u", &pll_val) != 1)
                       return -EINVAL;
                   /* 1=stock; only the selected experimental profile is allowed. */
                   if (pll_val != 1 && pll_val != %d)
