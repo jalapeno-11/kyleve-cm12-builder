@@ -76,6 +76,9 @@ jobs:
                   else:
                       s = re.sub(r'(?m)^.*' + re.escape(name) + r'.*\\\n', '', s)
                       xml = re.sub(r'<Include\s+href="' + re.escape(name) + r'"\s*/>', '', xml)
+          # The 2GB HWUI preset exists in CM but not in this AOSP release.
+          # Let AOSP choose its default caches instead of requiring that file.
+          s = s.replace('include frameworks/native/build/phone-xxhdpi-2048-hwui-memory.mk', '-include frameworks/native/build/phone-xxhdpi-2048-hwui-memory.mk')
           open(p, 'w').write(s)
           open(pxml, 'w').write(xml)
           p = base + 'BoardConfig.mk'
@@ -99,12 +102,17 @@ jobs:
           open(base + 'AndroidProducts.mk', 'w').write('PRODUCT_MAKEFILES := $(LOCAL_DIR)/aosp_kyleve.mk\n')
           open(base + 'vendorsetup.sh', 'w').write('add_lunch_combo aosp_kyleve-userdebug\n')
           raw = open(base + 'PATCH_CM-12.1.diff').read()
-          parts = re.split(r'(?=^diff -ur )', raw, flags=re.M)
+          # Python 2 does not reliably split on zero-width regex matches.
+          starts = [m.start() for m in re.finditer(r'^diff -ur ', raw, re.M)]
+          starts.append(len(raw))
+          parts = [raw[a:b] for a, b in zip(starts, starts[1:])]
           paths = ('external/icu/', 'external/sepolicy/', 'frameworks/av/',
                    'frameworks/native/', 'hardware/broadcom/libbt/', 'system/core/libnetutils/',
                    'bootable/recovery/uncrypt/')
           keep = [x for x in parts if x.startswith('diff -ur a/') and x.splitlines()[0].split()[2][2:].startswith(paths)]
-          assert keep
+          assert keep and len(keep) < len(parts)
+          assert not any(x.splitlines()[0].split()[2][2:].startswith('packages/') for x in keep)
+          for section in keep: print(section.splitlines()[0])
           open('/tmp/aosp-kyleve-hardware.diff', 'w').write(''.join(keep))
           PY
           if ! patch --batch --forward -p1 --no-backup-if-mismatch < /tmp/aosp-kyleve-hardware.diff; then
