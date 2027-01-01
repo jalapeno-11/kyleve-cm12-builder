@@ -1,12 +1,12 @@
-name: Build 83 cosmetic framebuffer clear
+name: Build 84 cosmetic initial black frame
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build83-fb-clear
+      - test/build84-fb-black-frame
 jobs:
   kernel:
-    name: Build 83 kernel with one framebuffer clear line
+    name: Build 84 kernel with initial black frame
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -137,6 +137,41 @@ jobs:
           git diff --check
           git diff -- drivers/video/broadcom/kona_fb.c
 
+      - name: Submit a black frame before screen-on, with bounded video refresh wait
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc/kernel
+          python3 - <<'PY'
+          p='drivers/video/broadcom/kona_fb.c'
+          with open(p) as f:
+              src=f.read()
+          old='\t//ret = fb->display_ops->update(fb->display_hdl,\n\t//\t\tfb->buff1, NULL, NULL);'
+          new='''\tif (lcd_exist) {
+          \t\twmb();
+          \t\tif (fb->display_ops->update(fb->display_hdl,
+          \t\t\t\t\t    fb->buff0, NULL, NULL)) {
+          \t\t\tkonafb_error("Initial black frame update failed\\n");
+          \t\t} else if (fb->display_info->vmode) {
+          \t\t\tINIT_COMPLETION(vsync_event);
+          \t\t\tif (!wait_for_completion_timeout(&vsync_event,
+          \t\t\t\t\tmsecs_to_jiffies(100)))
+          \t\t\t\tkonafb_error("Initial black frame vsync timeout\\n");
+          \t\t}
+          \t}'''
+          assert src.count(old)==1
+          i=src.index(old)
+          probe=src.index('static int __ref kona_fb_probe(')
+          assert probe<src.index('memset(fb->fb.screen_base, 0x00, fb->fb.fix.smem_len);',probe)<i
+          assert i<src.index('CTRL_SCREEN_ON',i)<src.index('ret = register_framebuffer(&fb->fb);',i)
+          assert src.index('bcm_iommu_enable(&pdev->dev)',probe)<i
+          with open(p,'w') as f:
+              f.write(src.replace(old,new,1))
+          PY
+          test "$(git diff --name-only | wc -l)" -eq 6
+          git diff --check
+          git diff -- drivers/video/broadcom/kona_fb.c
+
       - name: Compile kernel only
         shell: bash
         run: |
@@ -207,9 +242,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build83-fb-clear-${{ github.run_number }}"
+          TAG="build84-fb-black-frame-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 83 CPU configuration and exact build66 ramdisk, with one additional framebuffer zero-fill line after smem_len assignment. No display timing, defconfig, governor, scheduler or ROM changes. Cosmetic result and boot stability require device testing.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 84 CPU, config and exact build66 ramdisk unchanged. Existing initial framebuffer clear plus a black buffer update through the existing display driver before CTRL_SCREEN_ON, with bounded video vsync wait. No panel tables, timing, governor, scheduler or ROM changes. Device testing required.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
