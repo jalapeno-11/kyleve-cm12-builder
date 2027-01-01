@@ -1,17 +1,17 @@
-name: Build 90 restore wake brightness
+name: Build 94 base66 1500MHz wake brightness only
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build90-wake-brightness
+      - test/build94-oc1500-wake
 jobs:
   kernel:
-    name: Build 90 kernel with cached wake brightness
+    name: Build 94 kernel only
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
-        mhz: [1350]
+        mhz: [1500]
     container:
       image: debian:jessie
     permissions:
@@ -54,38 +54,30 @@ jobs:
           /tmp/oc/toolchain/bin/arm-eabi-gcc --version
           echo 'c330b2dfb47b4d2a8fb6024766fbf79514b32347dafe05ce1a86931c705a7ec0  original-boot.img' | sha256sum -c -
 
-      - name: Change only the native A9 CPU clock to 1350 MHz
+      - name: Configure native 3GHz A9 PLL for 1500MHz CPU
         shell: bash
         run: |
           set -e
           cd /tmp/oc/kernel
           python3 - <<'PY'
           def change(p,old,new):
-              with open(p) as f:
-                  s=f.read()
-              assert s.count(old)==1, (p,old,s.count(old))
-              with open(p,'w') as f:
-                  f.write(s.replace(old,new,1))
-          # New dedicated selector: 2.7 GHz A9 PLL, divided by two for 1.35 GHz.
-          # No new voltage values; borrow the existing 1.2 GHz LUT, as used
-          # in the prior 1.5 GHz experiment. This is still an unvalidated OC.
-          change('arch/arm/mach-hawaii/pm_params.h',
-                 '#define CONFIG_A9_PLL_3GHZ\t3',
-                 '#define CONFIG_A9_PLL_3GHZ\t3\n#define CONFIG_A9_PLL_2P7GHZ\t4')
+              s=open(p).read()
+              assert s.count(old)==1,(p,old,s.count(old))
+              open(p,'w').write(s.replace(old,new,1))
+          # Same 3GHz hardware PLL as the boot-tested 1.5GHz experiment.
+          # Existing 1.2GHz voltage LUT, no new voltage settings.
           change('arch/arm/mach-hawaii/pm_params.c',
-                 '\tcase CONFIG_A9_PLL_3GHZ:',
-                 '\tcase CONFIG_A9_PLL_2P7GHZ:\n\t\tfreq_id = A9_FREQ_1200_MHZ;\n\t\tvco_rate = 2700000000UL;\n\t\tbreak;\n\n\tcase CONFIG_A9_PLL_3GHZ:')
+                 'case CONFIG_A9_PLL_3GHZ:\n\t\tfreq_id = A9_FREQ_1500_MHZ;',
+                 'case CONFIG_A9_PLL_3GHZ:\n\t\tfreq_id = A9_FREQ_1200_MHZ;')
           change('arch/arm/mach-hawaii/pm_params.c',
                  'get_sr_vlt_table(SILICON_TYPE_SLOW, A9_FREQ_1000_MHZ);',
                  'get_sr_vlt_table(SILICON_TYPE_SLOW, A9_FREQ_1200_MHZ);')
           change('arch/arm/mach-hawaii/pwr_mgr.c',
                  'mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);',
-                 '''if (mach_config_a9_pll(CONFIG_A9_PLL_2P7GHZ, update_vlt_tbl)) {
-                  pr_err("1350MHz PLL setup failed, restoring 1GHz\\n");
+                 '''if (mach_config_a9_pll(CONFIG_A9_PLL_3GHZ, update_vlt_tbl)) {
+                  pr_err("1500MHz PLL setup failed, restoring 1GHz\\n");
                   mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);
               }''')
-          # Keep original AVS/factory-bin path for the fallback stock PLL.
-          # For the experiment only, select the existing 1.2GHz LUT by silicon type.
           change('arch/arm/mach-hawaii/devices.c',
                  'void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)\n{\n\tu32 freq_id = A9_FREQ_1000_MHZ;',
                  '''void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)
@@ -95,82 +87,28 @@ jobs:
               if (!IS_ERR_OR_NULL(pll)) {
                   unsigned long rate = clk_get_rate(pll);
                   clk_put(pll);
-                  if (rate >= 2600000000UL && rate <= 2750000000UL) {
-                      pr_info("1350MHz OC: factory speed bin %u, using 1.2GHz voltage profile\\n", ate_freq);
+                  if (rate >= 2900000000UL && rate <= 3000000000UL) {
+                      pr_info("1500MHz OC: factory speed bin %u, using 1.2GHz voltage profile\\n", ate_freq);
                       pm_init_pmu_sr_vlt_map_table(silicon_type, A9_FREQ_1200_MHZ);
                       return;
                   }
               }''')
-          # The existing table is derived from the real clocks. Economy remains
-          # 312000 kHz; normal and turbo are derived from the 2.7GHz PLL.
           change('arch/arm/plat-kona/kona_cpufreq.c',
                  'policy->max = 1200000; /* Disable OC by default */',
-                 'policy->max = min(policy->cpuinfo.max_freq, 1350000U);')
-          PY
-          git diff --check
-          test "$(git diff --name-only | wc -l)" -eq 5
-          git diff > /tmp/oc/clock.patch
-          cat /tmp/oc/clock.patch
-
-      - name: Add exactly one framebuffer clear line after initialized length
-        shell: bash
-        run: |
-          set -e
-          cd /tmp/oc/kernel
-          python3 - <<'PY'
-          p='drivers/video/broadcom/kona_fb.c'
-          with open(p) as f:
-              src=f.read()
-          old='\tfb->fb.fix.smem_len = framesize;\n'
-          new=old+'\tmemset(fb->fb.screen_base, 0x00, fb->fb.fix.smem_len);\n'
-          assert src.count(old)==1
-          i=src.index(old)
-          assert src.index('static int __ref kona_fb_probe(')<i
-          assert src.index('fb->fb.screen_base = dma_alloc_writecombine',src.index('static int __ref kona_fb_probe('))<i
-          assert i<src.index('ret = register_framebuffer(&fb->fb);',i)
-          assert i<src.index('CTRL_SCREEN_ON',i)
-          with open(p,'w') as f:
-              f.write(src.replace(old,new,1))
-          PY
-          test "$(git diff --numstat -- drivers/video/broadcom/kona_fb.c | awk '{print $1,$2}')" = "1 0"
-          test "$(git diff --name-only | wc -l)" -eq 6
-          git diff --check
-          git diff -- drivers/video/broadcom/kona_fb.c
-
-      - name: Submit a black frame before screen-on, with bounded video refresh wait
-        shell: bash
-        run: |
-          set -e
-          cd /tmp/oc/kernel
-          python3 - <<'PY'
-          p='drivers/video/broadcom/kona_fb.c'
-          with open(p) as f:
-              src=f.read()
-          old='\t//ret = fb->display_ops->update(fb->display_hdl,\n\t//\t\tfb->buff1, NULL, NULL);'
-          new='''\tif (lcd_exist) {
-          \t\twmb();
-          \t\tif (fb->display_ops->update(fb->display_hdl,
-          \t\t\t\t\t    fb->buff0, NULL, NULL)) {
-          \t\t\tkonafb_error("Initial black frame update failed\\n");
-          \t\t} else if (fb->display_info->vmode) {
-          \t\t\tINIT_COMPLETION(vsync_event);
-          \t\t\tif (!wait_for_completion_timeout(&vsync_event,
-          \t\t\t\t\tmsecs_to_jiffies(100)))
-          \t\t\t\tkonafb_error("Initial black frame vsync timeout\\n");
+                 '''policy->max = min(policy->cpuinfo.max_freq, 1500000U);
+          \t/* The actual normal OPP is PLL/4: ~750MHz at 3GHz.
+          \t * Keep 312MHz available for manual selection. */
+          \tfor (i = 0; i < pdata->num_freqs; i++) {
+          \t\tif (pdata->freq_tbl[i].opp == PI_OPP_NORMAL &&
+          \t\t    pdata->freq_tbl[i].cpu_freq <= policy->max) {
+          \t\t\tpolicy->min = pdata->freq_tbl[i].cpu_freq;
+          \t\t\tbreak;
           \t\t}
-          \t}'''
-          assert src.count(old)==1
-          i=src.index(old)
-          probe=src.index('static int __ref kona_fb_probe(')
-          assert probe<src.index('memset(fb->fb.screen_base, 0x00, fb->fb.fix.smem_len);',probe)<i
-          assert i<src.index('CTRL_SCREEN_ON',i)<src.index('ret = register_framebuffer(&fb->fb);',i)
-          assert src.index('bcm_iommu_enable(&pdev->dev)',probe)<i
-          with open(p,'w') as f:
-              f.write(src.replace(old,new,1))
+          \t}''')
           PY
-          test "$(git diff --name-only | wc -l)" -eq 6
           git diff --check
-          git diff -- drivers/video/broadcom/kona_fb.c
+          test "$(git diff --name-only | wc -l)" -eq 4
+          git diff
 
       - name: Restore cached user brightness only during display wake
         shell: bash
@@ -247,7 +185,7 @@ jobs:
               f.write(src)
           PY
           git diff --check
-          test "$(git diff --name-only | wc -l)" -eq 7
+          test "$(git diff --name-only | wc -l)" -eq 5
           git diff -- drivers/video/broadcom/dsi/dsi.c
 
       - name: Compile kernel only
@@ -320,9 +258,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build90-wake-brightness-${{ github.run_number }}"
+          TAG="build94-oc1500-wake-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 90 CPU, config and exact build66 ramdisk unchanged. Build 85 black-frame code retained. DSI caches last nonzero hardware brightness and substitutes it only on resume; cold boot, panel tables, timings, governor, scheduler and ROM unchanged. Device testing required.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build66 kernel and exact ramdisk. Genuine 3GHz PLL /2 for 1500MHz, native normal minimum about 750MHz, existing 1.2GHz voltage LUT. Wake brightness fix only. No framebuffer, sensor, governor, scheduler, defconfig or ROM changes. Experimental overclock; device testing required.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
