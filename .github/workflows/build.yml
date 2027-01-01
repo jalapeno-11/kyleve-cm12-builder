@@ -6,7 +6,7 @@ on:
       - test/build85-splash-handoff
 jobs:
   kernel:
-    name: Kernel only: retain Samsung splash
+    name: "Kernel only: retain Samsung splash"
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
