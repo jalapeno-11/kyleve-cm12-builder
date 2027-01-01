@@ -1,280 +1,118 @@
-name: Build 95 base66 1500MHz wake brightness only
+name: Kernel only - Build 95 boot tuning
 on:
   workflow_dispatch:
   push:
-    branches:
-      - test/build95-oc1500-min375-wake
+    branches: ['test/build96-boot-tuning']
+permissions:
+  contents: write
 jobs:
-  kernel:
-    name: Build 95 kernel only
+  repack:
     runs-on: ubuntu-22.04
-    strategy:
-      fail-fast: false
-      matrix:
-        mhz: [1500]
-    container:
-      image: debian:jessie
-    permissions:
-      contents: write
     env:
-      MAX_MHZ: ${{ matrix.mhz }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Install kernel build tools only
-        shell: bash
+      - name: Download and verify Build 95 boot image
         run: |
-          set -e
-          dpkg --add-architecture i386
-          echo "deb http://archive.debian.org/debian jessie main" > /etc/apt/sources.list
-          echo "deb http://archive.debian.org/debian-security jessie/updates main" >> /etc/apt/sources.list
-          apt-get update -o Acquire::Check-Valid-Until=false
-          apt-get install -y --force-yes bc bison build-essential ca-certificates curl flex gcc-multilib git lib32ncurses5-dev libssl-dev libncurses5-dev python3 unzip zip xz-utils lzop zlib1g-dev
-
-      - name: Retrieve immutable build66 release and kernel sources
-        shell: bash
+          curl -fL --retry 3 -H "Authorization: token $GH_TOKEN" -H "Accept: application/octet-stream" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/assets/984276378" -o build95-boot.img
+          echo '65ac5ccd04504cddd66a4a09b3a55cb51a77aa178938b2329304fbd4ebb6e919  build95-boot.img' | sha256sum -c -
+      - name: Repack only ramdisk and validate unchanged kernel
         run: |
-          set -e
-          mkdir -p /tmp/oc
-          cd /tmp/oc
-          curl -fsSL -H "Authorization: token $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/konfigurare-cm121-test-66" > release.json
           python3 - <<'PY'
-          import json
-          release=json.load(open('release.json'))
-          a=[a for a in release['assets'] if a['name'].endswith('.zip')]
-          assert len(a)==1, a
-          open('asset_url','w').write(a[0]['url'])
-          PY
-          curl -fL --retry 3 -H "Authorization: token $GH_TOKEN" -H "Accept: application/octet-stream" "$(cat asset_url)" -o original-rom.zip
-          unzip -tq original-rom.zip
-          unzip -p original-rom.zip boot.img > original-boot.img
-          test -s original-boot.img
-          git clone --depth=1 --branch cm-13.0 https://github.com/konfigurare/android_kernel_samsung_kylevexx.git kernel
-          test "$(git -C kernel rev-parse HEAD)" = 5b037e4dea0c896c2a7b3020c8b1c8b65d29be84
-          git clone --depth=1 --branch android-5.1.1_r37 https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8 toolchain
-          /tmp/oc/toolchain/bin/arm-eabi-gcc --version
-          echo 'c330b2dfb47b4d2a8fb6024766fbf79514b32347dafe05ce1a86931c705a7ec0  original-boot.img' | sha256sum -c -
-
-      - name: Configure native 3GHz A9 PLL for 1500MHz CPU
-        shell: bash
-        run: |
-          set -e
-          cd /tmp/oc/kernel
-          python3 - <<'PY'
-          def change(p,old,new):
-              s=open(p).read()
-              assert s.count(old)==1,(p,old,s.count(old))
-              open(p,'w').write(s.replace(old,new,1))
-          # Same 3GHz hardware PLL as the boot-tested 1.5GHz experiment.
-          # Existing 1.2GHz voltage LUT, no new voltage settings.
-          change('arch/arm/mach-hawaii/pm_params.c',
-                 'case CONFIG_A9_PLL_3GHZ:\n\t\tfreq_id = A9_FREQ_1500_MHZ;',
-                 'case CONFIG_A9_PLL_3GHZ:\n\t\tfreq_id = A9_FREQ_1200_MHZ;')
-          change('arch/arm/mach-hawaii/pm_params.c',
-                 'get_sr_vlt_table(SILICON_TYPE_SLOW, A9_FREQ_1000_MHZ);',
-                 'get_sr_vlt_table(SILICON_TYPE_SLOW, A9_FREQ_1200_MHZ);')
-          change('arch/arm/mach-hawaii/pwr_mgr.c',
-                 'mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);',
-                 '''if (mach_config_a9_pll(CONFIG_A9_PLL_3GHZ, update_vlt_tbl)) {
-                  pr_err("1500MHz PLL setup failed, restoring 1GHz\\n");
-                  mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);
-              } else {
-                  extern struct opp_info __arm_opp_info[];
-                  /* Array index 1 is NORMAL, not the numerical PI_OPP id.
-                   * Keep stock /4 on fallback; use the real channel0 /8
-                   * divider on successful 3GHz PLL setup. */
-                  __arm_opp_info[1].ctrl_prms = 8;
-              }''')
-          change('arch/arm/mach-hawaii/devices.c',
-                 'kona_freq_tbl[1].cpu_freq = clk_get_rate(a9_pll) / (4 * 1000);',
-                 '''{
-          \t\textern struct opp_info __arm_opp_info[];
-          \t\tkona_freq_tbl[1].cpu_freq = clk_get_rate(a9_pll) /
-          \t\t\t(__arm_opp_info[1].ctrl_prms * 1000);
-          \t}''')
-          change('arch/arm/mach-hawaii/devices.c',
-                 'void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)\n{\n\tu32 freq_id = A9_FREQ_1000_MHZ;',
-                 '''void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)
-          {
-              u32 freq_id = A9_FREQ_1000_MHZ;
-              struct clk *pll = clk_get(NULL, A9_PLL_CLK_NAME_STR);
-              if (!IS_ERR_OR_NULL(pll)) {
-                  unsigned long rate = clk_get_rate(pll);
-                  clk_put(pll);
-                  if (rate >= 2900000000UL && rate <= 3000000000UL) {
-                      pr_info("1500MHz OC: factory speed bin %u, using 1.2GHz voltage profile\\n", ate_freq);
-                      pm_init_pmu_sr_vlt_map_table(silicon_type, A9_FREQ_1200_MHZ);
-                      return;
-                  }
-              }''')
-          change('arch/arm/plat-kona/kona_cpufreq.c',
-                 'policy->max = 1200000; /* Disable OC by default */',
-                 '''policy->max = min(policy->cpuinfo.max_freq, 1500000U);
-          \t/* The actual normal OPP is PLL/8: ~375MHz at 3GHz.
-          \t * Keep 312MHz available for manual selection. */
-          \tfor (i = 0; i < pdata->num_freqs; i++) {
-          \t\tif (pdata->freq_tbl[i].opp == PI_OPP_NORMAL &&
-          \t\t    pdata->freq_tbl[i].cpu_freq <= policy->max) {
-          \t\t\tpolicy->min = pdata->freq_tbl[i].cpu_freq;
-          \t\t\tbreak;
-          \t\t}
-          \t}''')
-          PY
-          git diff --check
-          test "$(git diff --name-only | wc -l)" -eq 4
-          git diff
-
-      - name: Restore cached user brightness only during display wake
-        shell: bash
-        run: |
-          set -e
-          cd /tmp/oc/kernel
-          python3 - <<'PY'
-          p='drivers/video/broadcom/dsi/dsi.c'
-          with open(p) as f:
-              src=f.read()
-          def change(old,new):
-              global src
-              assert src.count(old)==1, (old,src.count(old))
-              src=src.replace(old,new,1)
-          change('static u8 set_bl_seq[] = {',
-                 '''/* Retain the mapped hardware brightness across power-off.
-           * Zero writes still blank the panel, but do not erase the cache.
-           * The initial probe has no cached wake state and is unchanged. */
-          static u8 last_brightness;
-          static bool restore_wake_brightness;
-
-          static u8 set_bl_seq[] = {''')
-          change('\tset_bl_seq[2] = brigtness;\n\tpanel_write(set_bl_seq);',
-                 '''\tif (brigtness > 0 && brigtness <= 255)
-          \t\tACCESS_ONCE(last_brightness) = (u8)brigtness;
-          \tset_bl_seq[2] = brigtness;
-          \tpanel_write(set_bl_seq);''')
-          change('static void DSI_ExecCmndList(DispDrv_PANEL_t *pPanel, char *buff)\n{\n\tCSL_DSI_CMND_t msg;\n\tint res = 0;',
-                 '''static void DSI_ExecCmndList(DispDrv_PANEL_t *pPanel, char *buff)
-          {
-          \tCSL_DSI_CMND_t msg;
-          \tint res = 0;
-          \tu8 wake_level = ACCESS_ONCE(last_brightness);
-          \tchar wake_seq[] = { 2, 0x51, wake_level, 0 };
-          \tbool wake_seq_active = restore_wake_brightness && wake_level &&
-          \t\t(buff == pPanel->disp_info->init_seq ||
-          \t\t buff == pPanel->disp_info->scrn_on_seq ||
-          \t\t buff == pPanel->disp_info->slp_out_seq
-          #ifdef CONFIG_LCD_LOW_TEMP_CONVERSION
-          \t\t || buff == pPanel->disp_info->init_lowtemp_seq
-          #endif
-          \t\t);''')
-          change('\t\t\tmsg.isLong = len > 2;\n\t\t\tmsg.msg = buff;\n\t\t\tmsg.msgLen = len;',
-                 '''\t\t\tmsg.isLong = len > 2;
-          \t\t\tmsg.msg = buff;
-          \t\t\t/* On wake, preload the saved DCS level before Display On.
-          \t\t\t * This nested one-command list is not a panel init list,
-          \t\t\t * so it does not recursively enter this wake branch. */
-          \t\t\tif (wake_seq_active && len == 1 && (u8)buff[0] == 0x29)
-          \t\t\t\tDSI_ExecCmndList(pPanel, wake_seq);
-          \t\t\t/* Override only the panel table's default brightness. */
-          \t\t\tif (wake_seq_active && len == 2 && (u8)buff[0] == 0x51)
-          \t\t\t\tmsg.msg = &wake_seq[1];
-          \t\t\tmsg.msgLen = len;''')
-          change('\tcase CTRL_PWR_OFF:\n\t\tif (pPanel->pwrState !=\tSTATE_PWR_OFF) {',
-                 '''\tcase CTRL_PWR_OFF:
-          \t\tif (pPanel->pwrState !=\tSTATE_PWR_OFF) {
-          \t\t\trestore_wake_brightness = true;''')
-          change('\tcase CTRL_SLEEP_IN:\n\t\tswitch (pPanel->pwrState) {\n\t\tcase STATE_SCREEN_ON:',
-                 '''\tcase CTRL_SLEEP_IN:
-          \t\tswitch (pPanel->pwrState) {
-          \t\tcase STATE_SCREEN_ON:
-          \t\t\trestore_wake_brightness = true;''')
-          change('\t\t\tpPanel->pwrState = STATE_SCREEN_ON;\n\t\t\tDSI_INFO("SCREEN ON\\n");',
-                 '''\t\t\tpPanel->pwrState = STATE_SCREEN_ON;
-          \t\t\trestore_wake_brightness = false;
-          \t\t\tDSI_INFO("SCREEN ON\\n");''')
-          change('\tcase CTRL_SCREEN_OFF:\n\t\tswitch (pPanel->pwrState) {\n\t\tcase STATE_SCREEN_ON:',
-                 '''\tcase CTRL_SCREEN_OFF:
-          \t\tswitch (pPanel->pwrState) {
-          \t\tcase STATE_SCREEN_ON:
-          \t\t\trestore_wake_brightness = true;''')
-          with open(p,'w') as f:
-              f.write(src)
-          PY
-          git diff --check
-          test "$(git diff --name-only | wc -l)" -eq 5
-          git diff -- drivers/video/broadcom/dsi/dsi.c
-
-      - name: Compile kernel only
-        shell: bash
-        run: |
-          set -e
-          cd /tmp/oc/kernel
-          export ARCH=arm
-          export CROSS_COMPILE=/tmp/oc/toolchain/bin/arm-eabi-
-          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          grep -Fx 'CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y' .config
-          grep -Fx 'CONFIG_DEFAULT_IOSCHED="cfq"' .config
-          grep -Fx 'CONFIG_KSM=y' .config
-          grep -Fx 'CONFIG_ZRAM=y' .config
-          grep -Fx '# CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE is not set' .config
-          git diff --exit-code -- arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' .config
-          grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' .config
-          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" -j"$(nproc)" zImage
-          test -s arch/arm/boot/zImage
-          cat include/config/kernel.release
-          test "$(cat include/config/kernel.release)" = "3.4.5t1+"
-          cp arch/arm/boot/zImage /tmp/oc/new-zImage
-
-      - name: Repack exact build66 ramdisk into boot.img
-        shell: bash
-        run: |
-          set -e
-          cd /tmp/oc
-          python3 - <<'PY'
-          import hashlib, os, re, struct, zipfile
-          mhz=os.environ['MAX_MHZ']
-          old=open('original-boot.img','rb').read()
-          new=open('new-zImage','rb').read()
+          import gzip, hashlib, io, re, struct
+          old=open('build95-boot.img','rb').read()
           assert old[:8]==b'ANDROID!'
           k,ka,r,ra,s,sa,t,p,d,u=struct.unpack_from('<10I',old,8)
-          assert p==4096 and k>0 and r>0
+          assert p==4096 and k and r
           assert (ka,ra,t)==(0x82008000,0x83000000,0x82000100)
           align=lambda n:(n+p-1)//p*p
-          read=lambda off,size:old[off:off+size]
-          kernel=read(p,k)
-          ro=p+align(k)
-          ramdisk=read(ro,r)
-          so=ro+align(r)
-          second=read(so,s)
-          do=so+align(s)
-          dt=read(do,d)
-          assert len(kernel)==k and len(ramdisk)==r and len(second)==s and len(dt)==d
-          def digest(kk):
+          ro=p+align(k); so=ro+align(r); do=so+align(s)
+          kernel=old[p:p+k]; ramdisk=old[ro:ro+r]; second=old[so:so+s]; dt=old[do:do+d]
+          def digest(rd):
               h=hashlib.sha1()
-              for data in (kk,ramdisk,second):
-                  h.update(data);h.update(struct.pack('<I',len(data)))
-              if d:
-                  h.update(dt);h.update(struct.pack('<I',d))
+              for b in (kernel,rd,second):
+                  h.update(b); h.update(struct.pack('<I',len(b)))
+              if d: h.update(dt); h.update(struct.pack('<I',d))
               return h.digest()
-          assert old[576:596]==digest(kernel), 'unexpected original boot header hash'
-          header=bytearray(old[:p])
-          struct.pack_into('<I',header,8,len(new))
-          header[576:596]=digest(new)
-          rebuilt=bytes(header)+new+b'\0'*(align(len(new))-len(new))+old[ro:]
-          assert len(rebuilt)<=8388608
-          assert rebuilt[p+align(len(new)):]==old[ro:]
-          with open('boot.img','wb') as f:
-              f.write(rebuilt)
+          assert old[576:596]==digest(ramdisk)
+          raw=gzip.decompress(ramdisk)
+          def sub(body,old,new):
+              assert body.count(old)==1,(old,body.count(old))
+              return body.replace(old,new,1)
+          cp='/sys/devices/system/cpu/cpu0/cpufreq/'
+          ip='/sys/devices/system/cpu/cpufreq/interactive/'
+          # Request nominal 1500000 so the actual 1499xxx kHz PLL step is not excluded.
+          cpu=[
+              (cp+'scaling_max_freq','1500000'),
+              (cp+'scaling_min_freq','374000'),
+          ]
+          sd=[
+              ('/sys/block/mmcblk1/queue/scheduler','noop'),
+              ('/sys/block/mmcblk1/queue/read_ahead_kb','512'),
+          ]
+          lmk=[('/sys/module/lowmemorykiller/parameters/minfree','4096,6144,9216,12288,16384,20480')]
+          tune=[
+              ('/sys/block/mmcblk0/queue/read_ahead_kb','512'),
+          ]+sd+[
+              ('/proc/sys/kernel/random/read_wakeup_threshold','128'),
+              ('/proc/sys/kernel/random/write_wakeup_threshold','256'),
+          ]+lmk+[
+              ('/proc/sys/vm/dirty_ratio','20'),
+              ('/proc/sys/vm/dirty_background_ratio','10'),
+              ('/proc/sys/vm/min_free_kbytes','4096'),
+              ('/proc/sys/vm/vfs_cache_pressure','80'),
+          ]
+          def writes(items):
+              return ''.join('    write '+path+' '+value+'\n' for path,value in items)
+          def patch(name,data):
+              b=data.decode('utf-8')
+              if name=='init.rc':
+                  b=sub(b,'    write /proc/sys/vm/dirty_background_ratio  5','    write /proc/sys/vm/dirty_background_ratio  10')
+                  return b.encode()
+              b=sub(b,'    write /proc/sys/vm/dirty_background_ratio 5','    write /proc/sys/vm/dirty_background_ratio 10')
+              for key,oldval,newval in [('hispeed_freq','666666','999000'),('above_hispeed_delay','6000','20000'),('timer_rate','2000','20000'),('min_sample_time','15000','40000')]:
+                  b=sub(b,'    write '+ip+key+' '+oldval+'\n','    write '+ip+key+' '+newval+'\n')
+              # Configure while booting and once the framework has initialized.
+              b=sub(b,'\non charger\n','\n# User-approved Build95 boot tuning\n'+writes(cpu+tune)+'\non charger\n')
+              b=sub(b,'    write '+cp+'scaling_governor interactive\n','    write '+cp+'scaling_governor interactive\n'+writes(cpu))
+              # Fixed byte limits disable ratio-based dirty settings; replace the conflicting writes.
+              b=sub(b,'# Change dirty_bytes and dirty_background_bytes for 4GB TLC memory\n    write proc/sys/vm/dirty_bytes 14680064\n    write proc/sys/vm/dirty_background_bytes 2097152\n',
+                    '# Apply requested tuning after framework boot initialization\n'+writes(tune))
+              # Android can set LMK during initial framework startup, and an inserted SD may appear late.
+              b+='\non property:sys.boot_completed=1\n'+writes(cpu+tune)
+              return b.encode()
+          pos=0; out=bytearray(); modified=[]
+          while True:
+              h=raw[pos:pos+110]
+              assert h[:6]==b'070701',(pos,h[:6])
+              size=int(h[54:62],16); ns=int(h[94:102],16)
+              name=raw[pos+110:pos+110+ns-1].decode()
+              start=(pos+110+ns+3)&~3; end=(start+size+3)&~3
+              if name=='TRAILER!!!':
+                  out.extend(raw[pos:]);break
+              if name in ('init.rc','init.hawaii_ss_kyleve.rc'):
+                  body=patch(name,raw[start:start+size])
+                  out.extend(h[:54]+('%08x'%len(body)).encode()+h[62:]+raw[pos+110:start]+body)
+                  out.extend(b'\0'*((-len(out))%4));modified.append(name)
+              else:
+                  out.extend(raw[pos:end])
+              pos=end
+          assert sorted(modified)==['init.hawaii_ss_kyleve.rc','init.rc']
+          buf=io.BytesIO()
+          with gzip.GzipFile(fileobj=buf,mode='wb',mtime=0) as f:
+              f.write(bytes(out))
+          rd=buf.getvalue()
+          assert gzip.decompress(rd)==bytes(out)
+          header=bytearray(old[:p]);struct.pack_into('<I',header,16,len(rd));header[576:596]=digest(rd)
+          new=bytes(header)+old[p:ro]+rd+b'\0'*(align(len(rd))-len(rd))+old[so:]
+          assert len(new)<=8388608
+          assert new[p:ro]==old[p:ro]
+          assert new[ro+align(len(rd)):]==old[so:]
+          assert new[ro:ro+len(rd)]==rd
+          open('boot.img','wb').write(new)
+          print('Unchanged zImage SHA256:',hashlib.sha256(kernel).hexdigest())
+          print('New boot.img SHA256:',hashlib.sha256(new).hexdigest())
           PY
-          sha256sum boot.img
-
-      - name: Publish only boot.img
-        shell: bash
+      - name: Publish boot image
         run: |
-          set -e
-          cd /tmp/oc
-          TAG="build95-oc1500-min375-wake-${{ github.run_number }}"
-          API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build66 kernel and exact ramdisk. Genuine 3GHz PLL /2 for 1500MHz, native normal minimum about 375MHz (PLL /8), existing 1.2GHz voltage LUT. Wake brightness fix only. No framebuffer, sensor, governor, scheduler, defconfig or ROM changes. Experimental overclock; device testing required.\"}")
-          UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
-          for file in boot.img; do
-            curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
-          done
+          tag="build96-boot-tuning-${{ github.run_number }}"
+          gh release create "$tag" boot.img --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Build 96 - Boot tuning (kernel unchanged)" --notes "Repacked verified Build 95 boot image only. User-approved CPU policy, interactive tuning, storage read-ahead, entropy, LMK and VM values." --prerelease
