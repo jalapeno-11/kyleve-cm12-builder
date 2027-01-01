@@ -1,12 +1,12 @@
-name: Build 66 exact baseline - 1350 MHz CPU only
+name: Build 83 cosmetic framebuffer clear
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build66-oc1350-only
+      - test/build83-fb-clear
 jobs:
   kernel:
-    name: Kernel only - 1350 MHz, stock build66 settings
+    name: Build 83 kernel with one framebuffer clear line
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -112,6 +112,31 @@ jobs:
           git diff > /tmp/oc/clock.patch
           cat /tmp/oc/clock.patch
 
+      - name: Add exactly one framebuffer clear line after initialized length
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc/kernel
+          python3 - <<'PY'
+          p='drivers/video/broadcom/kona_fb.c'
+          with open(p) as f:
+              src=f.read()
+          old='\tfb->fb.fix.smem_len = framesize;\n'
+          new=old+'\tmemset(fb->fb.screen_base, 0x00, fb->fb.fix.smem_len);\n'
+          assert src.count(old)==1
+          i=src.index(old)
+          assert src.index('static int __ref kona_fb_probe(')<i
+          assert src.index('fb->fb.screen_base = dma_alloc_writecombine',src.index('static int __ref kona_fb_probe('))<i
+          assert i<src.index('ret = register_framebuffer(&fb->fb);',i)
+          assert i<src.index('CTRL_SCREEN_ON',i)
+          with open(p,'w') as f:
+              f.write(src.replace(old,new,1))
+          PY
+          test "$(git diff --numstat -- drivers/video/broadcom/kona_fb.c | awk '{print $1,$2}')" = "1 0"
+          test "$(git diff --name-only | wc -l)" -eq 6
+          git diff --check
+          git diff -- drivers/video/broadcom/kona_fb.c
+
       - name: Compile kernel only
         shell: bash
         run: |
@@ -134,7 +159,7 @@ jobs:
           test "$(cat include/config/kernel.release)" = "3.4.5t1+"
           cp arch/arm/boot/zImage /tmp/oc/new-zImage
 
-      - name: Repack exact build66 ramdisk and create TWRP ZIPs
+      - name: Repack exact build66 ramdisk into boot.img
         shell: bash
         run: |
           set -e
@@ -172,34 +197,20 @@ jobs:
           rebuilt=bytes(header)+new+b'\0'*(align(len(new))-len(new))+old[ro:]
           assert len(rebuilt)<=8388608
           assert rebuilt[p+align(len(new)):]==old[ro:]
-          with open('boot-oc.img','wb') as f:
+          with open('boot.img','wb') as f:
               f.write(rebuilt)
-          with zipfile.ZipFile('original-rom.zip') as z:
-              updater=z.read('META-INF/com/google/android/update-binary')
-              script=z.read('META-INF/com/google/android/updater-script').decode('utf-8')
-          partition='/dev/block/platform/sdhci.1/by-name/KERNEL'
-          assert partition in script, 'boot target missing from original updater script'
-          checks=['getprop("ro.product.device") == "kyleve"','getprop("ro.build.product") == "kyleve"','getprop("ro.product.device") == "GT-S7392"','getprop("ro.build.product") == "GT-S7392"','getprop("ro.product.device") == "S7392"','getprop("ro.build.product") == "S7392"']
-          def package(name,boot,label):
-              edify='ui_print("%s");\nassert(%s);\nassert(package_extract_file("boot.img", "%s"));\nui_print("Done. Reboot system.");\n' % (label,' || '.join(checks),partition)
-              with zipfile.ZipFile(name,'w',zipfile.ZIP_DEFLATED) as z:
-                  z.writestr('META-INF/com/google/android/update-binary',updater)
-                  z.writestr('META-INF/com/google/android/updater-script',edify)
-                  z.writestr('boot.img',boot)
-          package('kyleve-build66-oc1350-only.zip',rebuilt,'GT-S7392 build66 1350 MHz CPU only: experimental')
-          package('kyleve-build66-restore-stock-'+mhz+'.zip',old,'Restore original build 66 boot image')
           PY
-          sha256sum *.zip boot-oc.img clock.patch
+          sha256sum boot.img
 
-      - name: Publish experimental kernel and exact rollback
+      - name: Publish only boot.img
         shell: bash
         run: |
           set -e
           cd /tmp/oc
-          TAG="build66-oc1350-only-${{ github.run_number }}"
+          TAG="build83-fb-clear-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Kernel-only experiment based on exact original build66 source, config and ramdisk. Genuine 2.7GHz PLL for 1350MHz max, 312MHz economy unchanged. Stock governor, scheduler, ZRAM, KSM and original ROM untouched. Existing 1.2GHz voltage table reused; 1350MHz not factory validated.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 83 CPU configuration and exact build66 ramdisk, with one additional framebuffer zero-fill line after smem_len assignment. No display timing, defconfig, governor, scheduler or ROM changes. Cosmetic result and boot stability require device testing.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
-          for file in kyleve-build66-*.zip clock.patch; do
+          for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
           done
