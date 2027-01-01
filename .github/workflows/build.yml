@@ -1,11 +1,18 @@
-name: GT-S7392 CM12.1 with konfigurare native 3.4.5 kernel
+name: GT-S7392 dual tree enforcing tests (Build 66 kernel)
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/konfigurare-kernel-cm121
+      - test/dual-tree-enforcing
 jobs:
   build:
+    name: ${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [andeveloperlab, siniturk-unified]
+    env:
+      VARIANT: ${{ matrix.variant }}
     runs-on: ubuntu-22.04
     container:
       image: debian:jessie
@@ -37,10 +44,15 @@ jobs:
           chmod a+x /usr/local/bin/repo
           repo init -u https://github.com/LineageOS/android.git -b cm-12.1 --depth=1 --repo-branch=repo-1 --no-repo-verify
           mkdir -p .repo/local_manifests
-          cat << 'XML' > .repo/local_manifests/roomservice.xml
+          if [ "$VARIANT" = andeveloperlab ]; then
+            DEVICE_PROJECT='<project name="Andeveloperlab/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />'
+          else
+            DEVICE_PROJECT='<project name="SiniTurk/android_device_kylevexx" path="device/samsung/kylevexx" remote="github" revision="cm-12.1" />'
+          fi
+          cat << XML > .repo/local_manifests/roomservice.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
-            <project name="eduardoclasheiro/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
+            $DEVICE_PROJECT
             <project name="konfigurare/android_kernel_samsung_kylevexx" path="kernel/samsung/kylevexx" remote="github" revision="cm-13.0" />
             <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
             <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
@@ -48,31 +60,78 @@ jobs:
           XML
           repo sync -c --no-tags --no-clone-bundle -j$(nproc)
 
-      - name: Select native GT-S7392 kernel and build CM12.1
+      - name: Adapt GT-S7392 tree and apply its original compatibility patch
         shell: bash
         working-directory: /mnt/rom
         run: |
-          test -s kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          git -C kernel/samsung/kylevexx rev-parse HEAD
-          # Use original dual-SIM device tree; replace only the prebuilt kernel and old modules.
+          set -e
+          KERNEL=kernel/samsung/kylevexx
+          test "$(git -C "$KERNEL" rev-parse HEAD)" = 5b037e4dea0c896c2a7b3020c8b1c8b65d29be84
+          test "$(git -C vendor/samsung/kylevexx rev-parse HEAD)" = c43a4c8a13bfb7595daf3afff6c78c48029368d5
+          if [ "$VARIANT" = andeveloperlab ]; then
+            test "$(git -C device/samsung/kyleve rev-parse HEAD)" = e7cb18718c78f0e341a8bee4e075ed9449a2f185
+          else
+            test "$(git -C device/samsung/kylevexx rev-parse HEAD)" = cc5acb2a60ef85a9c3397940cc48ad2de98ca4ef
+            # Preserve the repo checkout root for repo manifest; use only the dual-SIM product.
+            mv device/samsung/kylevexx/kyleve device/samsung/kyleve
+            mv device/samsung/kylevexx/kylevess /tmp/unused-single-sim-tree
+          fi
           python <<'PY'
-          import re
-          p = 'device/samsung/kyleve/BoardConfig.mk'
+          import os, re
+          root = 'device/samsung/kyleve'
+          variant = os.environ['VARIANT']
+          if variant == 'siniturk-unified':
+              # Normalize literal references to the GT-S7392 paths that actually exist.
+              for folder, dirs, files in os.walk(root):
+                  for f in files:
+                      if not f.endswith(('.mk','.rc','.prop','.sh')): continue
+                      p = os.path.join(folder,f)
+                      s = open(p).read()
+                      n = s.replace('device/samsung/kylevexx/kyleve','device/samsung/kyleve')
+                      n = n.replace('device/samsung/kylevexx/overlay','device/samsung/kyleve/overlay')
+                      n = n.replace('vendor/samsung/kylevexx/kylevexx/kylevexx-common-vendor.mk','vendor/samsung/kylevexx/kylevexx-common-vendor.mk')
+                      n = n.replace('hawaii_ss_kylevexx','hawaii_ss_kyleve')
+                      if n != s: open(p,'w').write(n)
+          p = root+'/BoardConfig.mk'
           s = open(p).read()
-          s, n = re.subn(r'(?m)^TARGET_PREBUILT_KERNEL[^\n]*\nPRODUCT_COPY_FILES \+= \\\n(?:[^\n]*\\\n)*[^\n]*\n', 'TARGET_KERNEL_SOURCE := kernel/samsung/kylevexx\nTARGET_KERNEL_CONFIG := bcm21664_hawaii_ss_kyleve_rev00_defconfig\nTARGET_KERNEL_CUSTOM_TOOLCHAIN := arm-eabi-4.8\n', s, count=1)
-          assert n == 1, 'Expected original prebuilt kernel block'
-          open(p, 'w').write(s)
+          if variant == 'andeveloperlab':
+              s, n = re.subn(r'(?m)^TARGET_PREBUILT_KERNEL[^\n]*\nPRODUCT_COPY_FILES \+= \\\n(?:[^\n]*\\\n)*[^\n]*\n', 'TARGET_KERNEL_SOURCE := kernel/samsung/kylevexx\nTARGET_KERNEL_CONFIG := bcm21664_hawaii_ss_kyleve_rev00_defconfig\nTARGET_KERNEL_CUSTOM_TOOLCHAIN := arm-eabi-4.8\n', s, count=1)
+              assert n == 1
+          else:
+              s = re.sub(r'(?m)^TARGET_KERNEL_CUSTOM_TOOLCHAIN\s*:=.*$', 'TARGET_KERNEL_CUSTOM_TOOLCHAIN := arm-eabi-4.8',s)
+              # Match Build 66's physical boot offsets and system partition budget.
+              s = re.sub(r'(?m)^BOARD_SYSTEMIMAGE_PARTITION_SIZE\s*:=.*$', 'BOARD_SYSTEMIMAGE_PARTITION_SIZE := 943718400',s)
+              s += '\nBOARD_KERNEL_OFFSET := 0x00008000\nBOARD_KERNEL_TAGS_OFFSET := 0x00000100\n'
+          # Request cold boot enforcing; preserve kernel config and allow setenforce for diagnostics.
+          s += '\nBOARD_KERNEL_CMDLINE += androidboot.selinux=enforcing\n'
+          open(p,'w').write(s)
+          for folder, dirs, files in os.walk(root):
+              for f in files:
+                  if not f.endswith('.rc'): continue
+                  p = os.path.join(folder,f)
+                  s = open(p).read()
+                  n = re.sub(r'(?m)^\s*(?:write\s+/sys/fs/selinux/enforce\s+0|setenforce\s+0)\s*$', '\n    # Removed explicit permissive override for enforcing test',s)
+                  if n != s: open(p,'w').write(n)
           PY
-          grep -E '^(TARGET_KERNEL_|TARGET_OTA_ASSERT_DEVICE)' device/samsung/kyleve/BoardConfig.mk
-          grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          if ! patch --batch --forward -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff; then
-            echo "::warning::Original compatibility patch had rejects; review the build log."
+          grep -E '^(TARGET_KERNEL_|TARGET_OTA_ASSERT_DEVICE|BOARD_KERNEL_CMDLINE|TARGET_CPU_SMP)' device/samsung/kyleve/BoardConfig.mk
+          grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' "$KERNEL/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig"
+          grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' "$KERNEL/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig"
+          if [ "$VARIANT" = andeveloperlab ]; then
+            PATCH=device/samsung/kyleve/PATCH_CM-12.1.diff
+          else
+            PATCH=device/samsung/kyleve/patch/patch.diff
+          fi
+          if ! patch --batch --forward -p1 --no-backup-if-mismatch < "$PATCH"; then
+            echo "::warning::Original compatibility patch had rejects; review the build log as with Build 66."
             find . -name '*.rej' -print
           fi
+
+      - name: Compile ROM with unchanged Konfigurare kernel
+        shell: bash
+        working-directory: /mnt/rom
+        run: |
           source build/envsetup.sh
           lunch cm_kyleve-userdebug
-          # Avoid the prior system partition size failure. ART compiles on first boot.
           mka bacon WITH_DEXPREOPT=false
           test -s out/target/product/kyleve/boot.img
           test "$(stat -c %s out/target/product/kyleve/boot.img)" -le 8388608
@@ -81,6 +140,12 @@ jobs:
           for file in libtiming.so libh264_dummy_enc.so libmpeg4_enc_sp.so; do
             test -s "out/target/product/kyleve/system/lib/$file" || exit 1
           done
+          python <<'PY'
+          p = 'out/target/product/kyleve/boot.img'
+          b = open(p,'rb').read()
+          assert b[:8] == 'ANDROID!'
+          assert 'androidboot.selinux=enforcing' in b[64:576], 'Enforcing flag missing from boot header'
+          PY
 
       - name: Upload Finished ROM Zip to Releases
         shell: bash
@@ -94,7 +159,7 @@ jobs:
           test -n "$ZIP" && test -s "$ZIP"
           sha256sum "$ZIP"
           NAME=$(basename "$ZIP")
-          TAG="konfigurare-cm121-test-${{ github.run_number }}"
+          TAG="${VARIANT}-enforcing-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
           RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
