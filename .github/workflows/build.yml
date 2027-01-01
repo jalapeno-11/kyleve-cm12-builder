@@ -1,12 +1,12 @@
-name: Build 84 cosmetic initial black frame
+name: Build 90 restore wake brightness
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build84-fb-black-frame
+      - test/build90-wake-brightness
 jobs:
   kernel:
-    name: Build 84 kernel with initial black frame
+    name: Build 90 kernel with cached wake brightness
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -172,6 +172,84 @@ jobs:
           git diff --check
           git diff -- drivers/video/broadcom/kona_fb.c
 
+      - name: Restore cached user brightness only during display wake
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc/kernel
+          python3 - <<'PY'
+          p='drivers/video/broadcom/dsi/dsi.c'
+          with open(p) as f:
+              src=f.read()
+          def change(old,new):
+              global src
+              assert src.count(old)==1, (old,src.count(old))
+              src=src.replace(old,new,1)
+          change('static u8 set_bl_seq[] = {',
+                 '''/* Retain the mapped hardware brightness across power-off.
+           * Zero writes still blank the panel, but do not erase the cache.
+           * The initial probe has no cached wake state and is unchanged. */
+          static u8 last_brightness;
+          static bool restore_wake_brightness;
+
+          static u8 set_bl_seq[] = {''')
+          change('\tset_bl_seq[2] = brigtness;\n\tpanel_write(set_bl_seq);',
+                 '''\tif (brigtness > 0 && brigtness <= 255)
+          \t\tACCESS_ONCE(last_brightness) = (u8)brigtness;
+          \tset_bl_seq[2] = brigtness;
+          \tpanel_write(set_bl_seq);''')
+          change('static void DSI_ExecCmndList(DispDrv_PANEL_t *pPanel, char *buff)\n{\n\tCSL_DSI_CMND_t msg;\n\tint res = 0;',
+                 '''static void DSI_ExecCmndList(DispDrv_PANEL_t *pPanel, char *buff)
+          {
+          \tCSL_DSI_CMND_t msg;
+          \tint res = 0;
+          \tu8 wake_level = ACCESS_ONCE(last_brightness);
+          \tchar wake_seq[] = { 2, 0x51, wake_level, 0 };
+          \tbool wake_seq_active = restore_wake_brightness && wake_level &&
+          \t\t(buff == pPanel->disp_info->init_seq ||
+          \t\t buff == pPanel->disp_info->scrn_on_seq ||
+          \t\t buff == pPanel->disp_info->slp_out_seq
+          #ifdef CONFIG_LCD_LOW_TEMP_CONVERSION
+          \t\t || buff == pPanel->disp_info->init_lowtemp_seq
+          #endif
+          \t\t);''')
+          change('\t\t\tmsg.isLong = len > 2;\n\t\t\tmsg.msg = buff;\n\t\t\tmsg.msgLen = len;',
+                 '''\t\t\tmsg.isLong = len > 2;
+          \t\t\tmsg.msg = buff;
+          \t\t\t/* On wake, preload the saved DCS level before Display On.
+          \t\t\t * This nested one-command list is not a panel init list,
+          \t\t\t * so it does not recursively enter this wake branch. */
+          \t\t\tif (wake_seq_active && len == 1 && (u8)buff[0] == 0x29)
+          \t\t\t\tDSI_ExecCmndList(pPanel, wake_seq);
+          \t\t\t/* Override only the panel table's default brightness. */
+          \t\t\tif (wake_seq_active && len == 2 && (u8)buff[0] == 0x51)
+          \t\t\t\tmsg.msg = &wake_seq[1];
+          \t\t\tmsg.msgLen = len;''')
+          change('\tcase CTRL_PWR_OFF:\n\t\tif (pPanel->pwrState !=\tSTATE_PWR_OFF) {',
+                 '''\tcase CTRL_PWR_OFF:
+          \t\tif (pPanel->pwrState !=\tSTATE_PWR_OFF) {
+          \t\t\trestore_wake_brightness = true;''')
+          change('\tcase CTRL_SLEEP_IN:\n\t\tswitch (pPanel->pwrState) {\n\t\tcase STATE_SCREEN_ON:',
+                 '''\tcase CTRL_SLEEP_IN:
+          \t\tswitch (pPanel->pwrState) {
+          \t\tcase STATE_SCREEN_ON:
+          \t\t\trestore_wake_brightness = true;''')
+          change('\t\t\tpPanel->pwrState = STATE_SCREEN_ON;\n\t\t\tDSI_INFO("SCREEN ON\\n");',
+                 '''\t\t\tpPanel->pwrState = STATE_SCREEN_ON;
+          \t\t\trestore_wake_brightness = false;
+          \t\t\tDSI_INFO("SCREEN ON\\n");''')
+          change('\tcase CTRL_SCREEN_OFF:\n\t\tswitch (pPanel->pwrState) {\n\t\tcase STATE_SCREEN_ON:',
+                 '''\tcase CTRL_SCREEN_OFF:
+          \t\tswitch (pPanel->pwrState) {
+          \t\tcase STATE_SCREEN_ON:
+          \t\t\trestore_wake_brightness = true;''')
+          with open(p,'w') as f:
+              f.write(src)
+          PY
+          git diff --check
+          test "$(git diff --name-only | wc -l)" -eq 7
+          git diff -- drivers/video/broadcom/dsi/dsi.c
+
       - name: Compile kernel only
         shell: bash
         run: |
@@ -242,9 +320,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build84-fb-black-frame-${{ github.run_number }}"
+          TAG="build90-wake-brightness-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 84 CPU, config and exact build66 ramdisk unchanged. Existing initial framebuffer clear plus a black buffer update through the existing display driver before CTRL_SCREEN_ON, with bounded video vsync wait. No panel tables, timing, governor, scheduler or ROM changes. Device testing required.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 90 CPU, config and exact build66 ramdisk unchanged. Build 85 black-frame code retained. DSI caches last nonzero hardware brightness and substitutes it only on resume; cold boot, panel tables, timings, governor, scheduler and ROM unchanged. Device testing required.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
