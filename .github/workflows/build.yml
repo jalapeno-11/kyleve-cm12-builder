@@ -1,9 +1,9 @@
-name: GT-S7392 CM12.1 with konfigurare native 3.4.5 kernel
+name: GT-S7392 Androidlover CM12.1 tree with known-good Konfigurare kernel
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/konfigurare-kernel-cm121
+      - test/androidlover-cm121-konfigurare
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -40,10 +40,11 @@ jobs:
           cat << 'XML' > .repo/local_manifests/roomservice.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
-            <project name="eduardoclasheiro/android_device_samsung_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
+            <project name="opensource591/android_device_kyleve" path="device/samsung/kyleve" remote="github" revision="cm-12.1" />
             <project name="konfigurare/android_kernel_samsung_kylevexx" path="kernel/samsung/kylevexx" remote="github" revision="cm-13.0" />
             <project name="eduardoclasheiro/android_vendor_samsung_kylevexx" path="vendor/samsung/kylevexx" remote="github" revision="cm-12.1" />
             <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="cm-12.1" />
+            <project name="LineageOS/android_packages_apps_SamsungServiceMode" path="packages/apps/SamsungServiceMode" remote="github" revision="cm-12.1" />
           </manifest>
           XML
           repo sync -c --no-tags --no-clone-bundle -j$(nproc)
@@ -53,20 +54,30 @@ jobs:
         working-directory: /mnt/rom
         run: |
           test -s kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          git -C kernel/samsung/kylevexx rev-parse HEAD
-          # Use original dual-SIM device tree; replace only the prebuilt kernel and old modules.
+          test "$(git -C kernel/samsung/kylevexx rev-parse HEAD)" = 5b037e4dea0c896c2a7b3020c8b1c8b65d29be84
+          git -C device/samsung/kyleve rev-parse HEAD
+          git -C vendor/samsung/kylevexx rev-parse HEAD
+          git clone --depth=1 --branch cm-12.1 https://github.com/eduardoclasheiro/android_device_samsung_kyleve.git /tmp/kyleve-compat
+          # Preserve Androidlover's dual-SIM configuration, pointing it to our
+          # known-good native kernel and Lollipop vendor tree rather than the old CM11 blobs.
           python <<'PY'
-          import re
-          p = 'device/samsung/kyleve/BoardConfig.mk'
-          s = open(p).read()
-          s, n = re.subn(r'(?m)^TARGET_PREBUILT_KERNEL[^\n]*\nPRODUCT_COPY_FILES \+= \\\n(?:[^\n]*\\\n)*[^\n]*\n', 'TARGET_KERNEL_SOURCE := kernel/samsung/kylevexx\nTARGET_KERNEL_CONFIG := bcm21664_hawaii_ss_kyleve_rev00_defconfig\nTARGET_KERNEL_CUSTOM_TOOLCHAIN := arm-eabi-4.8\n', s, count=1)
-          assert n == 1, 'Expected original prebuilt kernel block'
-          open(p, 'w').write(s)
+          def change(path, old, new):
+              data = open(path).read()
+              assert data.count(old) == 1, (path, old)
+              open(path, 'w').write(data.replace(old, new, 1))
+          d = 'device/samsung/kyleve/'
+          change(d+'BoardConfig.mk','TARGET_KERNEL_SOURCE := kernel/samsung/kyleve','TARGET_KERNEL_SOURCE := kernel/samsung/kylevexx')
+          change(d+'BoardConfig.mk','TARGET_KERNEL_CUSTOM_TOOLCHAIN := arm-eabi-4.7','TARGET_KERNEL_CUSTOM_TOOLCHAIN := arm-eabi-4.8')
+          change(d+'BoardConfig.mk','vendor/samsung/kyleve/BoardConfigVendor.mk','vendor/samsung/kylevexx/BoardConfigVendor.mk')
+          change(d+'AndroidBoard.mk','vendor/samsung/kyleve/AndroidBoardVendor.mk','vendor/samsung/kylevexx/AndroidBoardVendor.mk')
+          change(d+'device_kyleve.mk','vendor/samsung/kyleve/kyleve-common-vendor.mk','vendor/samsung/kylevexx/kylevexx-common-vendor.mk')
+          # Do not point the experimental ROM at the tree's obsolete third-party updater.
+          change(d+'device_kyleve.mk','\tcm.updater.uri=http://updates.cm-ota.pp.ua \\\n','')
           PY
           grep -E '^(TARGET_KERNEL_|TARGET_OTA_ASSERT_DEVICE)' device/samsung/kyleve/BoardConfig.mk
           grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
           grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' kernel/samsung/kylevexx/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          if ! patch --batch --forward -p1 --no-backup-if-mismatch < device/samsung/kyleve/PATCH_CM-12.1.diff; then
+          if ! patch --batch --forward -p1 --no-backup-if-mismatch < /tmp/kyleve-compat/PATCH_CM-12.1.diff; then
             echo "::warning::Original compatibility patch had rejects; review the build log."
             find . -name '*.rej' -print
           fi
@@ -94,7 +105,7 @@ jobs:
           test -n "$ZIP" && test -s "$ZIP"
           sha256sum "$ZIP"
           NAME=$(basename "$ZIP")
-          TAG="konfigurare-cm121-test-${{ github.run_number }}"
+          TAG="androidlover-cm121-konfigurare-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
           RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
