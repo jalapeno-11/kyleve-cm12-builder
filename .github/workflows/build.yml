@@ -1,169 +1,136 @@
-name: Build #66 stock SELinux boot parameter test (defconfig only)
+name: Build 77 ramdisk-only SELinux test
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build66-selinux-bootparam-stock
+      - test/build77-ramdisk-enforcing
 jobs:
-  kernel:
-    name: Stock kernel SELinux defconfig test
+  repack:
     runs-on: ubuntu-22.04
-    container:
-      image: debian:jessie
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Install kernel build tools only
+      - name: Download exact build 77 and original rollback
         shell: bash
         run: |
-          set -e
-          dpkg --add-architecture i386
-          echo "deb http://archive.debian.org/debian jessie main" > /etc/apt/sources.list
-          echo "deb http://archive.debian.org/debian-security jessie/updates main" >> /etc/apt/sources.list
-          apt-get update -o Acquire::Check-Valid-Until=false
-          apt-get install -y --force-yes bc bison build-essential ca-certificates curl flex gcc-multilib git lib32ncurses5-dev libssl-dev libncurses5-dev python3 unzip zip xz-utils lzop zlib1g-dev
-
-      - name: Retrieve immutable build66 release and kernel sources
-        shell: bash
-        run: |
-          set -e
-          mkdir -p /tmp/oc
-          cd /tmp/oc
-          curl -fsSL -H "Authorization: token $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/konfigurare-cm121-test-66" > release.json
-          python3 - <<'PY'
-          import json
-          release=json.load(open('release.json'))
-          a=[a for a in release['assets'] if a['name'].endswith('.zip')]
-          assert len(a)==1, a
-          open('asset_url','w').write(a[0]['url'])
-          PY
-          curl -fL --retry 3 -H "Authorization: token $GH_TOKEN" -H "Accept: application/octet-stream" "$(cat asset_url)" -o original-rom.zip
-          unzip -tq original-rom.zip
-          unzip -p original-rom.zip boot.img > original-boot.img
-          test -s original-boot.img
-          git clone --depth=1 --branch cm-13.0 https://github.com/konfigurare/android_kernel_samsung_kylevexx.git kernel
-          test "$(git -C kernel rev-parse HEAD)" = 5b037e4dea0c896c2a7b3020c8b1c8b65d29be84
-          git clone --depth=1 --branch android-5.1.1_r37 https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8 toolchain
-          /tmp/oc/toolchain/bin/arm-eabi-gcc --version
-          sha256sum original-boot.img
-
-      - name: Set only requested SELinux defconfig options
-        shell: bash
-        run: |
-          set -e
-          cd /tmp/oc/kernel
-          python3 - <<'PY'
-          import re
-          p='arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig'
-          old=open(p).read()
-          s=old
-          required={'CONFIG_SECURITY_SELINUX':'y','CONFIG_SECURITY_SELINUX_BOOTPARAM':'y','CONFIG_SECURITY_SELINUX_BOOTPARAM_VALUE':'1','CONFIG_SECURITY_SELINUX_DEVELOP':'y','CONFIG_AUDIT':'y'}
-          for k,v in required.items():
-              line=k+'='+v
-              pat=r'(?m)^(?:'+re.escape(k)+r'=.*|# '+re.escape(k)+r' is not set)$'
-              if re.search(pat,s):
-                  s=re.sub(pat,line,s)
-              else:
-                  assert s.count('CONFIG_SECURITY_SELINUX=y\n')==1
-                  s=s.replace('CONFIG_SECURITY_SELINUX=y\n','CONFIG_SECURITY_SELINUX=y\n'+line+'\n',1)
-          s=re.sub(r'(?m)^CONFIG_CMDLINE="([^"]*)"$',lambda m:'CONFIG_CMDLINE="'+re.sub(r'(?<!\S)androidboot\.selinux=permissive(?!\S)','',m.group(1)).strip()+'"',s)
-          open(p,'w').write(s)
-          print('Only requested defconfig changes applied; BOOTPARAM_VALUE controls enablement, not enforcing.')
-          PY
-          git diff --check
-          test "$(git diff --name-only)" = arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          git diff > /tmp/oc/selinux-defconfig.patch
-          cat /tmp/oc/selinux-defconfig.patch
-
-      - name: Compile kernel only
-        shell: bash
-        run: |
-          set -e
-          cd /tmp/oc/kernel
-          export ARCH=arm
-          export CROSS_COMPILE=/tmp/oc/toolchain/bin/arm-eabi-
-          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          for option in CONFIG_SECURITY_SELINUX=y CONFIG_SECURITY_SELINUX_BOOTPARAM=y CONFIG_SECURITY_SELINUX_BOOTPARAM_VALUE=1 CONFIG_SECURITY_SELINUX_DEVELOP=y CONFIG_AUDIT=y; do
-            grep -Fx "$option" .config
+          set -euo pipefail
+          mkdir -p /tmp/repack
+          cd /tmp/repack
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/build66-selinux-bootparam-stock-77" > release.json
+          for file in boot-selinux-stock.img zImage kyleve-build66-restore-stock.zip; do
+            url=$(python3 -c 'import json,sys; a=[a for a in json.load(open("release.json"))["assets"] if a["name"]==sys.argv[1]]; assert len(a)==1; print(a[0]["url"])' "$file")
+            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$url" -o "$file"
           done
-          ! grep -E '^CONFIG_CMDLINE=.*androidboot\.selinux=permissive' .config
-          grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' .config
-          grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' .config
-          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" -j"$(nproc)" zImage
-          test -s arch/arm/boot/zImage
-          cat include/config/kernel.release
-          test "$(cat include/config/kernel.release)" = "3.4.5t1+"
-          cp arch/arm/boot/zImage /tmp/oc/new-zImage
+          sha256sum boot-selinux-stock.img zImage kyleve-build66-restore-stock.zip
 
-      - name: Repack exact build66 ramdisk and create TWRP ZIPs
+      - name: Repack only the requested init change
         shell: bash
         run: |
-          set -e
-          cd /tmp/oc
+          set -euo pipefail
+          cd /tmp/repack
           python3 - <<'PY'
-          import hashlib, os, re, struct, zipfile
-          old=open('original-boot.img','rb').read()
-          new=open('new-zImage','rb').read()
-          assert old[:8]==b'ANDROID!'
-          k,ka,r,ra,s,sa,t,p,d,u=struct.unpack_from('<10I',old,8)
-          assert p==4096 and k>0 and r>0
-          assert (ka,ra,t)==(0x82008000,0x83000000,0x82000100)
-          align=lambda n:(n+p-1)//p*p
-          read=lambda off,size:old[off:off+size]
-          kernel=read(p,k)
-          ro=p+align(k)
-          ramdisk=read(ro,r)
-          so=ro+align(r)
-          second=read(so,s)
-          do=so+align(s)
-          dt=read(do,d)
-          assert len(kernel)==k and len(ramdisk)==r and len(second)==s and len(dt)==d
-          def digest(kk):
+          import gzip, hashlib, re, struct, zipfile
+          def parse(b):
+              assert b[:8]==b'ANDROID!'
+              k,ka,r,ra,s,sa,t,p,d,u=struct.unpack_from('<10I',b,8)
+              assert p==4096 and (ka,ra,t)==(0x82008000,0x83000000,0x82000100)
+              align=lambda n:(n+p-1)//p*p
+              ro=p+align(k)
+              so=ro+align(r)
+              do=so+align(s)
+              parts=(b[p:p+k],b[ro:ro+r],b[so:so+s],b[do:do+d])
+              assert tuple(map(len,parts))==(k,r,s,d)
+              return (p,ro,so)+parts
+          def digest(k,r,s,d):
               h=hashlib.sha1()
-              for data in (kk,ramdisk,second):
-                  h.update(data);h.update(struct.pack('<I',len(data)))
+              for data in (k,r,s):
+                  h.update(data)
+                  h.update(struct.pack('<I',len(data)))
               if d:
-                  h.update(dt);h.update(struct.pack('<I',d))
+                  h.update(d)
+                  h.update(struct.pack('<I',len(d)))
               return h.digest()
-          assert old[576:596]==digest(kernel), 'unexpected original boot header hash'
-          header=bytearray(old[:p])
-          struct.pack_into('<I',header,8,len(new))
-          header[576:596]=digest(new)
-          rebuilt=bytes(header)+new+b'\0'*(align(len(new))-len(new))+old[ro:]
-          assert len(rebuilt)<=8388608
-          assert rebuilt[p+align(len(new)):]==old[ro:]
-          with open('boot-oc.img','wb') as f:
-              f.write(rebuilt)
-          with zipfile.ZipFile('original-rom.zip') as z:
+          b=open('boot-selinux-stock.img','rb').read()
+          zimage=open('zImage','rb').read()
+          with zipfile.ZipFile('kyleve-build66-restore-stock.zip') as z:
+              assert z.testzip() is None
+              original=z.read('boot.img')
               updater=z.read('META-INF/com/google/android/update-binary')
-              script=z.read('META-INF/com/google/android/updater-script').decode('utf-8')
-          partition='/dev/block/platform/sdhci.1/by-name/KERNEL'
-          assert partition in script, 'boot target missing from original updater script'
-          checks=['getprop("ro.product.device") == "kyleve"','getprop("ro.build.product") == "kyleve"','getprop("ro.product.device") == "GT-S7392"','getprop("ro.build.product") == "GT-S7392"','getprop("ro.product.device") == "S7392"','getprop("ro.build.product") == "S7392"']
-          def package(name,boot,label):
-              edify='ui_print("%s");\nassert(%s);\nassert(package_extract_file("boot.img", "%s"));\nui_print("Done. Reboot system.");\n' % (label,' || '.join(checks),partition)
-              with zipfile.ZipFile(name,'w',zipfile.ZIP_DEFLATED) as z:
-                  z.writestr('META-INF/com/google/android/update-binary',updater)
-                  z.writestr('META-INF/com/google/android/updater-script',edify)
-                  z.writestr('boot.img',boot)
-          package('kyleve-build66-selinux-bootparam-stock.zip',rebuilt,'GT-S7392 stock SELinux bootparam test')
-          package('kyleve-build66-restore-stock.zip',old,'Restore original build 66 boot image')
+              script=z.read('META-INF/com/google/android/updater-script')
+          p,ro,so,k,r,s,d=parse(b)
+          assert k==zimage and r==parse(original)[4]
+          assert b[576:596]==digest(k,r,s,d)
+          raw=gzip.decompress(r)
+          pos=0
+          output=bytearray()
+          matches=[]
+          found_trailer=False
+          align4=lambda n:(n+3)&~3
+          while pos<len(raw):
+              begin=pos
+              h=raw[pos:pos+110]
+              assert h[:6]==b'070701', (pos,h[:6])
+              fields=[int(h[i:i+8],16) for i in range(6,110,8)]
+              size,namesize=fields[6],fields[11]
+              name=raw[pos+110:pos+110+namesize-1].decode()
+              data_start=align4(pos+110+namesize)
+              data=raw[data_start:data_start+size]
+              end=align4(data_start+size)
+              assert end<=len(raw)
+              pos=end
+              if name=='TRAILER!!!':
+                  output.extend(raw[begin:])
+                  found_trailer=True
+                  break
+              if name.lstrip('./').startswith('init') and name.endswith('.rc'):
+                  pat=rb'(?m)^[ \t]*(?:write[ \t]+/sys/fs/selinux/enforce[ \t]+0|setenforce[ \t]+0)[ \t]*(?:#[^\r\n]*)?\r?\n'
+                  changed,n=re.subn(pat,b'',data)
+                  if n:
+                      matches.append((name,n))
+                      new_header=bytearray(raw[begin:data_start])
+                      new_header[54:62]=('%08x'%len(changed)).encode()
+                      output.extend(new_header)
+                      output.extend(changed)
+                      output.extend(b'\0'*((-len(changed))%4))
+                      continue
+              output.extend(raw[begin:end])
+          assert found_trailer
+          assert len(matches)==1 and matches[0][0].lstrip('./')=='init.hawaii_ss_kyleve.rc' and matches[0][1]==1, matches
+          new_ramdisk=gzip.compress(bytes(output),compresslevel=9,mtime=0)
+          header=bytearray(b[:p])
+          struct.pack_into('<I',header,16,len(new_ramdisk))
+          header[576:596]=digest(k,new_ramdisk,s,d)
+          align=lambda n:(n+p-1)//p*p
+          result=bytes(header)+b[p:ro]+new_ramdisk+b'\0'*(align(len(new_ramdisk))-len(new_ramdisk))+b[so:]
+          assert len(result)<=8388608
+          pp,rr,ss,kk,rd,second,dt=parse(result)
+          assert kk==k==zimage and second==s and dt==d
+          assert result[ss:]==b[so:]
+          assert result[64:576]==b[64:576]
+          assert result[576:596]==digest(kk,rd,second,dt)
+          assert gzip.decompress(rd)==bytes(output)
+          open('kyleve-build77-enforcing-boot.img','wb').write(result)
+          assert b'/dev/block/platform/sdhci.1/by-name/KERNEL' in script
+          with zipfile.ZipFile('kyleve-build77-enforcing-boot.zip','w',zipfile.ZIP_DEFLATED) as z:
+              z.writestr('META-INF/com/google/android/update-binary',updater)
+              z.writestr('META-INF/com/google/android/updater-script',script.replace(b'Restore original build 66 boot image',b'GT-S7392 build77 SELinux init override removed'))
+              z.writestr('boot.img',result)
+          print('Removed only:',matches)
+          print('Identical zImage SHA256:',hashlib.sha256(k).hexdigest())
           PY
-          mv boot-oc.img boot-selinux-stock.img
-          mv new-zImage zImage
-          sha256sum *.zip boot-selinux-stock.img zImage selinux-defconfig.patch
+          sha256sum kyleve-build77-enforcing-boot.img kyleve-build77-enforcing-boot.zip
 
-      - name: Publish experimental kernel and exact rollback
+      - name: Publish repacked boot image and flashable ZIP
         shell: bash
         run: |
-          set -e
-          cd /tmp/oc
-          TAG="build66-selinux-bootparam-stock-${{ github.run_number }}"
+          set -euo pipefail
+          cd /tmp/repack
+          TAG="build77-enforcing-ramdisk-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Stock-frequency kernel-only experiment; requested SELinux defconfig settings only. BOOTPARAM_VALUE=1 enables SELinux but does not force enforcing. Original Eduardo ramdisk unchanged and can set permissive. Original ROM and recovery untouched.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"No compilation. Exact build77 zImage and build66 ramdisk, only explicit permissive write removed. Enforcing boot not yet device-tested.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
-          for file in kyleve-build66-*.zip boot-selinux-stock.img zImage selinux-defconfig.patch; do
-            curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
+          for file in kyleve-build77-enforcing-boot.img kyleve-build77-enforcing-boot.zip; do
+            curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
           done
