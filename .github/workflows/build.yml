@@ -1,17 +1,17 @@
-name: Build 90 restore wake brightness
+name: Build 93 base66 native1200 sensor test
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build90-wake-brightness
+      - test/build93-native1200-sensor
 jobs:
   kernel:
-    name: Build 90 kernel with cached wake brightness
+    name: Build 93 kernel only
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
-        mhz: [1350]
+        mhz: [1200]
     container:
       image: debian:jessie
     permissions:
@@ -54,38 +54,25 @@ jobs:
           /tmp/oc/toolchain/bin/arm-eabi-gcc --version
           echo 'c330b2dfb47b4d2a8fb6024766fbf79514b32347dafe05ce1a86931c705a7ec0  original-boot.img' | sha256sum -c -
 
-      - name: Change only the native A9 CPU clock to 1350 MHz
+      - name: Select existing 1.2GHz PLL and native normal minimum
         shell: bash
         run: |
           set -e
           cd /tmp/oc/kernel
           python3 - <<'PY'
           def change(p,old,new):
-              with open(p) as f:
-                  s=f.read()
-              assert s.count(old)==1, (p,old,s.count(old))
-              with open(p,'w') as f:
-                  f.write(s.replace(old,new,1))
-          # New dedicated selector: 2.7 GHz A9 PLL, divided by two for 1.35 GHz.
-          # No new voltage values; borrow the existing 1.2 GHz LUT, as used
-          # in the prior 1.5 GHz experiment. This is still an unvalidated OC.
-          change('arch/arm/mach-hawaii/pm_params.h',
-                 '#define CONFIG_A9_PLL_3GHZ\t3',
-                 '#define CONFIG_A9_PLL_3GHZ\t3\n#define CONFIG_A9_PLL_2P7GHZ\t4')
-          change('arch/arm/mach-hawaii/pm_params.c',
-                 '\tcase CONFIG_A9_PLL_3GHZ:',
-                 '\tcase CONFIG_A9_PLL_2P7GHZ:\n\t\tfreq_id = A9_FREQ_1200_MHZ;\n\t\tvco_rate = 2700000000UL;\n\t\tbreak;\n\n\tcase CONFIG_A9_PLL_3GHZ:')
+              s=open(p).read()
+              assert s.count(old)==1,(p,old,s.count(old))
+              open(p,'w').write(s.replace(old,new,1))
           change('arch/arm/mach-hawaii/pm_params.c',
                  'get_sr_vlt_table(SILICON_TYPE_SLOW, A9_FREQ_1000_MHZ);',
                  'get_sr_vlt_table(SILICON_TYPE_SLOW, A9_FREQ_1200_MHZ);')
           change('arch/arm/mach-hawaii/pwr_mgr.c',
                  'mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);',
-                 '''if (mach_config_a9_pll(CONFIG_A9_PLL_2P7GHZ, update_vlt_tbl)) {
-                  pr_err("1350MHz PLL setup failed, restoring 1GHz\\n");
+                 '''if (mach_config_a9_pll(CONFIG_A9_PLL_2P4GHZ, update_vlt_tbl)) {
+                  pr_err("1200MHz PLL setup failed, restoring 1GHz\\n");
                   mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);
               }''')
-          # Keep original AVS/factory-bin path for the fallback stock PLL.
-          # For the experiment only, select the existing 1.2GHz LUT by silicon type.
           change('arch/arm/mach-hawaii/devices.c',
                  'void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)\n{\n\tu32 freq_id = A9_FREQ_1000_MHZ;',
                  '''void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)
@@ -95,22 +82,19 @@ jobs:
               if (!IS_ERR_OR_NULL(pll)) {
                   unsigned long rate = clk_get_rate(pll);
                   clk_put(pll);
-                  if (rate >= 2600000000UL && rate <= 2750000000UL) {
-                      pr_info("1350MHz OC: factory speed bin %u, using 1.2GHz voltage profile\\n", ate_freq);
+                  if (rate >= 2350000000UL && rate <= 2450000000UL) {
                       pm_init_pmu_sr_vlt_map_table(silicon_type, A9_FREQ_1200_MHZ);
                       return;
                   }
               }''')
-          # The existing table is derived from the real clocks. Economy remains
-          # 312000 kHz; normal and turbo are derived from the 2.7GHz PLL.
           change('arch/arm/plat-kona/kona_cpufreq.c',
                  'policy->max = 1200000; /* Disable OC by default */',
-                 'policy->max = min(policy->cpuinfo.max_freq, 1350000U);')
+                 '''policy->min = pdata->freq_tbl[1].cpu_freq;
+          \tpolicy->max = min(policy->cpuinfo.max_freq, 1200000U);''')
           PY
           git diff --check
-          test "$(git diff --name-only | wc -l)" -eq 5
-          git diff > /tmp/oc/clock.patch
-          cat /tmp/oc/clock.patch
+          test "$(git diff --name-only | wc -l)" -eq 4
+          git diff
 
       - name: Add exactly one framebuffer clear line after initialized length
         shell: bash
@@ -133,7 +117,7 @@ jobs:
               f.write(src.replace(old,new,1))
           PY
           test "$(git diff --numstat -- drivers/video/broadcom/kona_fb.c | awk '{print $1,$2}')" = "1 0"
-          test "$(git diff --name-only | wc -l)" -eq 6
+          test "$(git diff --name-only | wc -l)" -eq 5
           git diff --check
           git diff -- drivers/video/broadcom/kona_fb.c
 
@@ -168,7 +152,7 @@ jobs:
           with open(p,'w') as f:
               f.write(src.replace(old,new,1))
           PY
-          test "$(git diff --name-only | wc -l)" -eq 6
+          test "$(git diff --name-only | wc -l)" -eq 5
           git diff --check
           git diff -- drivers/video/broadcom/kona_fb.c
 
@@ -247,8 +231,62 @@ jobs:
               f.write(src)
           PY
           git diff --check
-          test "$(git diff --name-only | wc -l)" -eq 7
+          test "$(git diff --name-only | wc -l)" -eq 6
           git diff -- drivers/video/broadcom/dsi/dsi.c
+
+      - name: Repair accelerometer polling and expose compatible delay attribute
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc/kernel
+          python3 - <<'PY'
+          p='drivers/misc/bmc150/bma2x2_driver.c'
+          src=open(p).read()
+          def change(old,new):
+              global src
+              assert src.count(old)==1,(old,src.count(old))
+              src=src.replace(old,new,1)
+          # The board already probes at address 0x18, placement 4, GPIO 92.
+          # Normal XYZ events are polled, not IRQ-driven. Leave board untouched.
+          change('dummy = i2c_smbus_read_i2c_block_data(client, reg_addr, len, data);\n\tif (dummy < 0)',
+                 'dummy = i2c_smbus_read_i2c_block_data(client, reg_addr, len, data);\n\tif (dummy != len)')
+          old='\t\tcomres = bma2x2_smbus_read_byte_block(client,'
+          start=src.index('static int bma2x2_read_accel_xyz(')
+          end=src.index('static void bma2x2_work_func(',start)
+          part=src[start:end]
+          import re
+          part,n=re.subn(r'(comres = bma2x2_smbus_read_byte_block\(client,\s*BMA2X2_ACC_X(?:8|10|12|14)_LSB__REG, data, 6\);)',r'\1\n\t\tif (comres < 0)\n\t\t\treturn comres;',part)
+          assert n==4,n
+          src=src[:start]+part+src[end:]
+          change('static struct bma2x2acc acc;\n\tunsigned long delay = msecs_to_jiffies(atomic_read(&bma2x2->delay));',
+                 'struct bma2x2acc acc;\n\tunsigned long delay = max(1UL, msecs_to_jiffies(atomic_read(&bma2x2->delay)));')
+          change('bma2x2_read_accel_xyz(bma2x2->bma2x2_client, bma2x2->sensor_type,\n\t\t\t\t\t\t\t\t\t &acc);\n\tinput_report_abs',
+                 'if (bma2x2_read_accel_xyz(bma2x2->bma2x2_client,\n\t\t\tbma2x2->sensor_type, &acc) < 0)\n\t\tgoto retry_poll;\n\tinput_report_abs')
+          change('mutex_unlock(&bma2x2->value_mutex);\n\n\tschedule_delayed_work(&bma2x2->work, delay);',
+                 'mutex_unlock(&bma2x2->value_mutex);\n\nretry_poll:\n\tschedule_delayed_work(&bma2x2->work, delay);')
+          # Resolve sysfs input-device callbacks via drvdata directly, not
+          # by casting an input_dev's embedded device to an i2c_client.
+          for fn in ('bma2x2_delay_show','bma2x2_delay_store','bma2x2_enable_show','bma2x2_set_enable'):
+              j=src.index(fn+'(')
+              k=src.index('\n}',j)+2
+              part=src[j:k]
+              old='struct i2c_client *client = to_i2c_client(dev);\n\tstruct bma2x2_data *bma2x2 = i2c_get_clientdata(client);'
+              assert part.count(old)==1,fn
+              src=src[:j]+part.replace(old,'struct bma2x2_data *bma2x2 = dev_get_drvdata(dev);',1)+src[k:]
+          change('if (data > BMA2X2_MAX_DELAY)\n\t\tdata = BMA2X2_MAX_DELAY;',
+                 'if (!data)\n\t\tdata = 1;\n\tif (data > BMA2X2_MAX_DELAY)\n\t\tdata = BMA2X2_MAX_DELAY;')
+          change('static DEVICE_ATTR(poll_delay, S_IRUGO|S_IWUSR|S_IWGRP,\n\t\tbma2x2_delay_show, bma2x2_delay_store);',
+                 'static DEVICE_ATTR(poll_delay, S_IRUGO|S_IWUSR|S_IWGRP,\n\t\tbma2x2_delay_show, bma2x2_delay_store);\nstatic DEVICE_ATTR(delay, S_IRUGO|S_IWUSR|S_IWGRP,\n\t\tbma2x2_delay_show, bma2x2_delay_store);')
+          change('&dev_attr_poll_delay.attr,','&dev_attr_poll_delay.attr,\n\t&dev_attr_delay.attr,')
+          # Retry a normal-mode request on repeated HAL enable, and ensure
+          # the polling worker is scheduled even if HAL re-enables it.
+          change('if (pre_enable == 0) {\n\t\t\tbma2x2_set_mode(bma2x2->bma2x2_client,',
+                 'if (pre_enable == 0 || !delayed_work_pending(&bma2x2->work)) {\n\t\t\tbma2x2_set_mode(bma2x2->bma2x2_client,')
+          open(p,'w').write(src)
+          PY
+          git diff --check
+          test "$(git diff --name-only | wc -l)" -eq 7
+          git diff -- drivers/misc/bmc150/bma2x2_driver.c
 
       - name: Compile kernel only
         shell: bash
@@ -272,13 +310,13 @@ jobs:
           test "$(cat include/config/kernel.release)" = "3.4.5t1+"
           cp arch/arm/boot/zImage /tmp/oc/new-zImage
 
-      - name: Repack exact build66 ramdisk into boot.img
+      - name: Repack build66 ramdisk with only sensor permissions
         shell: bash
         run: |
           set -e
           cd /tmp/oc
           python3 - <<'PY'
-          import hashlib, os, re, struct, zipfile
+          import hashlib, os, re, struct, zipfile, gzip, io
           mhz=os.environ['MAX_MHZ']
           old=open('original-boot.img','rb').read()
           new=open('new-zImage','rb').read()
@@ -296,20 +334,66 @@ jobs:
           do=so+align(s)
           dt=read(do,d)
           assert len(kernel)==k and len(ramdisk)==r and len(second)==s and len(dt)==d
-          def digest(kk):
+          def digest(kk, rd):
               h=hashlib.sha1()
-              for data in (kk,ramdisk,second):
+              for data in (kk,rd,second):
                   h.update(data);h.update(struct.pack('<I',len(data)))
               if d:
                   h.update(dt);h.update(struct.pack('<I',d))
               return h.digest()
-          assert old[576:596]==digest(kernel), 'unexpected original boot header hash'
+          assert old[576:596]==digest(kernel, ramdisk), 'unexpected original boot header hash'
+          # Preserve cpio entry order, metadata, symlinks and all other bytes.
+          raw=gzip.decompress(ramdisk)
+          pos=0
+          out=bytearray()
+          changed=[]
+          have_input_rule=False
+          while True:
+              h=raw[pos:pos+110]
+              assert h[:6]==b'070701', (pos,h[:6])
+              size=int(h[54:62],16)
+              ns=int(h[94:102],16)
+              name=raw[pos+110:pos+110+ns-1].decode()
+              start=(pos+110+ns+3)&~3
+              end=(start+size+3)&~3
+              body=raw[start:start+size]
+              prefix=raw[pos+110:start]
+              if name=='ueventd.rc':
+                  have_input_rule=bool(re.search(br'(?m)^/dev/input/\*\s+0660\s+root\s+input\s*$',body))
+              if name=='init.hawaii_ss_kyleve.rc':
+                  assert b'/sys/class/input/input0/enable' in body
+                  lines=['','on post-fs-data']
+                  # Original init already handles known input0/1/2 sensors;
+                  # add both driver attribute spellings, including input0.
+                  for i in range(3):
+                      for attr in ('enable','delay','poll_delay'):
+                          path='/sys/class/input/input%d/%s'%(i,attr)
+                          lines+=['    chown system system '+path,'    chmod 0660 '+path]
+                  body+=('\n'.join(lines)+'\n').encode()
+                  changed.append(name)
+              if name=='TRAILER!!!':
+                  out.extend(raw[pos:])
+                  break
+              if name not in changed:
+                  out.extend(raw[pos:end])
+              else:
+                  out.extend(h[:54]+('%08x'%len(body)).encode()+h[62:]+prefix+body)
+                  out.extend(b'\0'*((-len(out))%4))
+              pos=end
+          assert have_input_rule, 'Original generic /dev/input permission rule missing'
+          assert changed==['init.hawaii_ss_kyleve.rc'],changed
+          buf=io.BytesIO()
+          with gzip.GzipFile(fileobj=buf,mode='wb',mtime=0) as f:
+              f.write(bytes(out))
+          new_ramdisk=buf.getvalue()
+          assert gzip.decompress(new_ramdisk)==bytes(out)
           header=bytearray(old[:p])
           struct.pack_into('<I',header,8,len(new))
-          header[576:596]=digest(new)
-          rebuilt=bytes(header)+new+b'\0'*(align(len(new))-len(new))+old[ro:]
+          struct.pack_into('<I',header,16,len(new_ramdisk))
+          header[576:596]=digest(new,new_ramdisk)
+          rebuilt=bytes(header)+new+b'\0'*(align(len(new))-len(new))+new_ramdisk+b'\0'*(align(len(new_ramdisk))-len(new_ramdisk))+old[so:]
           assert len(rebuilt)<=8388608
-          assert rebuilt[p+align(len(new)):]==old[ro:]
+          assert rebuilt[p+align(len(new))+align(len(new_ramdisk)):]==old[so:]
           with open('boot.img','wb') as f:
               f.write(rebuilt)
           PY
@@ -320,9 +404,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build90-wake-brightness-${{ github.run_number }}"
+          TAG="build93-native1200-sensor-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 90 CPU, config and exact build66 ramdisk unchanged. Build 85 black-frame code retained. DSI caches last nonzero hardware brightness and substitutes it only on resume; cold boot, panel tables, timings, governor, scheduler and ROM unchanged. Device testing required.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build66 kernel base, native 1200 MHz PLL, normal OPP minimum about 600 MHz. Tested black-frame and wake brightness patches retained. Sensor polling robustness, delay alias and sensor permissions only. Governor, scheduler and zRAM unchanged. Device testing required.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
