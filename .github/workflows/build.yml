@@ -1,12 +1,12 @@
-name: Build 94 base66 1500MHz wake brightness only
+name: Build 95 base66 1500MHz wake brightness only
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build94-oc1500-wake
+      - test/build95-oc1500-min375-wake
 jobs:
   kernel:
-    name: Build 94 kernel only
+    name: Build 95 kernel only
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -77,7 +77,20 @@ jobs:
                  '''if (mach_config_a9_pll(CONFIG_A9_PLL_3GHZ, update_vlt_tbl)) {
                   pr_err("1500MHz PLL setup failed, restoring 1GHz\\n");
                   mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);
+              } else {
+                  extern struct opp_info __arm_opp_info[];
+                  /* Array index 1 is NORMAL, not the numerical PI_OPP id.
+                   * Keep stock /4 on fallback; use the real channel0 /8
+                   * divider on successful 3GHz PLL setup. */
+                  __arm_opp_info[1].ctrl_prms = 8;
               }''')
+          change('arch/arm/mach-hawaii/devices.c',
+                 'kona_freq_tbl[1].cpu_freq = clk_get_rate(a9_pll) / (4 * 1000);',
+                 '''{
+          \t\textern struct opp_info __arm_opp_info[];
+          \t\tkona_freq_tbl[1].cpu_freq = clk_get_rate(a9_pll) /
+          \t\t\t(__arm_opp_info[1].ctrl_prms * 1000);
+          \t}''')
           change('arch/arm/mach-hawaii/devices.c',
                  'void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)\n{\n\tu32 freq_id = A9_FREQ_1000_MHZ;',
                  '''void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)
@@ -96,7 +109,7 @@ jobs:
           change('arch/arm/plat-kona/kona_cpufreq.c',
                  'policy->max = 1200000; /* Disable OC by default */',
                  '''policy->max = min(policy->cpuinfo.max_freq, 1500000U);
-          \t/* The actual normal OPP is PLL/4: ~750MHz at 3GHz.
+          \t/* The actual normal OPP is PLL/8: ~375MHz at 3GHz.
           \t * Keep 312MHz available for manual selection. */
           \tfor (i = 0; i < pdata->num_freqs; i++) {
           \t\tif (pdata->freq_tbl[i].opp == PI_OPP_NORMAL &&
@@ -258,9 +271,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build94-oc1500-wake-${{ github.run_number }}"
+          TAG="build95-oc1500-min375-wake-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build66 kernel and exact ramdisk. Genuine 3GHz PLL /2 for 1500MHz, native normal minimum about 750MHz, existing 1.2GHz voltage LUT. Wake brightness fix only. No framebuffer, sensor, governor, scheduler, defconfig or ROM changes. Experimental overclock; device testing required.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build66 kernel and exact ramdisk. Genuine 3GHz PLL /2 for 1500MHz, native normal minimum about 375MHz (PLL /8), existing 1.2GHz voltage LUT. Wake brightness fix only. No framebuffer, sensor, governor, scheduler, defconfig or ROM changes. Experimental overclock; device testing required.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
