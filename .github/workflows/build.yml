@@ -1,12 +1,12 @@
-name: Build #66 direct 1500 MHz Ondemand SIO kernel
+name: Build 75 kernel only - Linux 3.4.7, 1500 MHz, 100 MiB ZRAM
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build66-kernel-oc15-ondemand-sio
+      - test/build75-upstream-3.4.7
 jobs:
   kernel:
-    name: Direct kernel OC ${{ matrix.mhz }} MHz (Ondemand and SIO defaults)
+    name: Upstream 3.4.7 experimental kernel ${{ matrix.mhz }} MHz
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -28,7 +28,7 @@ jobs:
           echo "deb http://archive.debian.org/debian jessie main" > /etc/apt/sources.list
           echo "deb http://archive.debian.org/debian-security jessie/updates main" >> /etc/apt/sources.list
           apt-get update -o Acquire::Check-Valid-Until=false
-          apt-get install -y --force-yes bc bison build-essential ca-certificates curl flex gcc-multilib git lib32ncurses5-dev libssl-dev libncurses5-dev python3 unzip zip xz-utils lzop zlib1g-dev
+          apt-get install -y --force-yes bc bison build-essential kmod ca-certificates curl flex gcc-multilib git lib32ncurses5-dev libssl-dev libncurses5-dev python3 unzip zip xz-utils lzop zlib1g-dev
 
       - name: Retrieve immutable build66 release and kernel sources
         shell: bash
@@ -54,6 +54,26 @@ jobs:
           /tmp/oc/toolchain/bin/arm-eabi-gcc --version
           sha256sum original-boot.img
 
+      - name: Apply genuine upstream Linux 3.4.6 and 3.4.7 changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /tmp/oc/kernel
+          for pair in '5 6' '6 7'; do
+            read -r from to <<< "$pair"
+            curl -fL --retry 3 "https://cdn.kernel.org/pub/linux/kernel/v3.x/incr/patch-3.4.$from-$to.xz" -o "/tmp/oc/upstream-3.4.$from-$to.xz"
+            xz -dc "/tmp/oc/upstream-3.4.$from-$to.xz" > "/tmp/oc/upstream-3.4.$from-$to.patch"
+            git apply --check "/tmp/oc/upstream-3.4.$from-$to.patch"
+            git apply "/tmp/oc/upstream-3.4.$from-$to.patch"
+            grep -Fx "SUBLEVEL = $to" Makefile
+          done
+          git diff --check
+          git diff > /tmp/oc/upstream.patch
+          git diff --stat
+          # Save upstream changes as a local commit, so the OC patch is independently auditable.
+          git -c user.name=CI -c user.email=ci@example.invalid add -u
+          git -c user.name=CI -c user.email=ci@example.invalid commit -m "Apply upstream Linux 3.4.6 and 3.4.7"
+          
       - name: Enable native 1500 MHz PLL with experimental 1200 MHz voltage table
         shell: bash
         run: |
@@ -156,21 +176,59 @@ jobs:
           grep -Fx 'CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y' .config
           grep -Fx 'CONFIG_CPU_FREQ_GOV_ONDEMAND=y' .config
           grep -Fx 'CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE=y' .config
+          grep -Fx 'CONFIG_KSM=y' .config
+          grep -Fx 'CONFIG_ZRAM=y' .config
+          ! grep -Fx 'CONFIG_CPU_AT_TURBO_WHILE_LCD_ON=y' .config
           grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' .config
           grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' .config
-          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" -j"$(nproc)" zImage
+          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" -j"$(nproc)" zImage modules
           test -s arch/arm/boot/zImage
           cat include/config/kernel.release
-          test "$(cat include/config/kernel.release)" = "3.4.5t1+"
+          test "$(cat include/config/kernel.release)" = "3.4.7t1+"
           cp arch/arm/boot/zImage /tmp/oc/new-zImage
 
-      - name: Repack exact build66 ramdisk and create TWRP ZIPs
+      - name: Check existing ROM kernel module compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /tmp/oc
+          python3 - <<'PY'
+          import os, struct, zipfile
+          def versions(data):
+              assert data[:6]==b'\x7fELF\x01\x01', 'Not ARM ELF32 LE'
+              off=struct.unpack_from('<I',data,32)[0]
+              entsize,num,strings=struct.unpack_from('<HHH',data,46)
+              sh=lambda i:struct.unpack_from('<10I',data,off+i*entsize)
+              st=sh(strings)
+              names=data[st[4]:st[4]+st[5]]
+              for i in range(num):
+                  h=sh(i)
+                  if names[h[0]:].split(b'\0',1)[0]==b'__versions':
+                      sec=data[h[4]:h[4]+h[5]]
+                      assert len(sec)%64==0
+                      return [(struct.unpack_from('<I',sec,p)[0],sec[p+4:p+64].split(b'\0',1)[0].decode()) for p in range(0,len(sec),64)]
+              return []
+          with open('kernel/Module.symvers') as f:
+              syms={s.split()[1]:int(s.split()[0],16) for s in f if len(s.split())>=2}
+          errors=[]
+          with zipfile.ZipFile('original-rom.zip') as z:
+              for n in z.namelist():
+                  if n.endswith('.ko'):
+                      v=versions(z.read(n))
+                      bad=[name for crc,name in v if syms.get(name)!=crc]
+                      print(n, 'versioned symbols:',len(v),'mismatches:',bad)
+                      if not v or bad:
+                          errors.append(n)
+          assert not errors, 'Existing modules need matching replacements: '+str(errors)
+          PY
+
+      - name: Repack build66 ramdisk with 100 MiB ZRAM and create TWRP ZIPs
         shell: bash
         run: |
           set -e
           cd /tmp/oc
           python3 - <<'PY'
-          import hashlib, os, re, struct, zipfile
+          import gzip, io, hashlib, os, re, struct, zipfile
           mhz=os.environ['MAX_MHZ']
           old=open('original-boot.img','rb').read()
           new=open('new-zImage','rb').read()
@@ -188,20 +246,65 @@ jobs:
           do=so+align(s)
           dt=read(do,d)
           assert len(kernel)==k and len(ramdisk)==r and len(second)==s and len(dt)==d
-          def digest(kk):
+          def digest(kk,rd):
               h=hashlib.sha1()
-              for data in (kk,ramdisk,second):
+              for data in (kk,rd,second):
                   h.update(data);h.update(struct.pack('<I',len(data)))
               if d:
                   h.update(dt);h.update(struct.pack('<I',d))
               return h.digest()
-          assert old[576:596]==digest(kernel), 'unexpected original boot header hash'
+          assert old[576:596]==digest(kernel,ramdisk), 'unexpected original boot header hash'
+          raw=gzip.decompress(ramdisk)
+          pos=0
+          output=bytearray()
+          matches=0
+          ksm=False
+          activation=False
+          trailer=False
+          align4=lambda n:(n+3)&~3
+          while pos<len(raw):
+              begin=pos
+              h=raw[pos:pos+110]
+              assert h[:6]==b'070701'
+              fields=[int(h[i:i+8],16) for i in range(6,110,8)]
+              size,namesize=fields[6],fields[11]
+              name=raw[pos+110:pos+110+namesize-1].decode()
+              data_start=align4(pos+110+namesize)
+              end=align4(data_start+size)
+              data=raw[data_start:data_start+size]
+              assert end<=len(raw)
+              pos=end
+              if name=='TRAILER!!!':
+                  output.extend(raw[begin:])
+                  trailer=True
+                  break
+              if name.lstrip('./')=='init.hawaii_ss_kyleve.rc':
+                  ksm=b'write /sys/kernel/mm/ksm/run 1' in data
+                  activation=b'swapon_all fstab.hawaii_ss_kyleve' in data
+              if name.lstrip('./')=='fstab.hawaii_ss_kyleve':
+                  changed,n=re.subn(rb'(?m)^(/dev/block/zram0[^\r\n]*\bzramsize=)268435456\b',lambda m:m.group(1)+b'104857600',data)
+                  if n:
+                      matches+=n
+                      newh=bytearray(raw[begin:data_start])
+                      newh[54:62]=('%08x'%len(changed)).encode()
+                      output.extend(newh)
+                      output.extend(changed)
+                      output.extend(b'\0'*((-len(changed))%4))
+                      continue
+              output.extend(raw[begin:end])
+          assert trailer and matches==1 and ksm and activation
+          buf=io.BytesIO()
+          with gzip.GzipFile(fileobj=buf,mode='wb',compresslevel=9,mtime=0) as g:
+              g.write(bytes(output))
+          new_rd=buf.getvalue()
+          assert gzip.decompress(new_rd)==bytes(output)
           header=bytearray(old[:p])
           struct.pack_into('<I',header,8,len(new))
-          header[576:596]=digest(new)
-          rebuilt=bytes(header)+new+b'\0'*(align(len(new))-len(new))+old[ro:]
+          struct.pack_into('<I',header,16,len(new_rd))
+          header[576:596]=digest(new,new_rd)
+          rebuilt=bytes(header)+new+b'\0'*(align(len(new))-len(new))+new_rd+b'\0'*(align(len(new_rd))-len(new_rd))+old[so:]
           assert len(rebuilt)<=8388608
-          assert rebuilt[p+align(len(new)):]==old[ro:]
+          assert rebuilt[p+align(len(new))+align(len(new_rd)):]==old[so:]
           with open('boot-oc.img','wb') as f:
               f.write(rebuilt)
           with zipfile.ZipFile('original-rom.zip') as z:
@@ -216,20 +319,20 @@ jobs:
                   z.writestr('META-INF/com/google/android/update-binary',updater)
                   z.writestr('META-INF/com/google/android/updater-script',edify)
                   z.writestr('boot.img',boot)
-          package('kyleve-build66-oc-'+mhz+'-ondemand-sio-experimental.zip',rebuilt,'GT-S7392 1500 MHz Ondemand and SIO defaults: experimental')
+          package('kyleve-build75-linux-3.4.7-oc1500-zram100.zip',rebuilt,'GT-S7392 Linux 3.4.7 OC1500 ZRAM100: experimental')
           package('kyleve-build66-restore-stock-'+mhz+'.zip',old,'Restore original build 66 boot image')
           PY
-          sha256sum *.zip boot-oc.img clock.patch
+          sha256sum *.zip boot-oc.img clock.patch upstream.patch
 
       - name: Publish experimental kernel and exact rollback
         shell: bash
         run: |
           set -e
           cd /tmp/oc
-          TAG="build66-kernel-oc-ondemand-sio-$MAX_MHZ-${{ github.run_number }}"
+          TAG="build75-upstream-3.4.7-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Kernel-only direct experiment. PLL configured at boot; Ondemand default with the available 1.5 GHz maximum enabled at boot. SIO is the default block I/O scheduler. Factory frequency rating overridden; 1.2 GHz voltage LUT reused and unvalidated at 1.5 GHz. Original ROM and recovery untouched.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Kernel-only experiment: genuine 3.4.6 and 3.4.7 stable updates, exact build75 OC settings, 100 MiB ZRAM, existing KSM enabled, no screen-on turbo. Existing ROM modules ABI checked. Factory frequency rating overridden; 1.2 GHz voltage LUT reused and unvalidated at 1.5 GHz. Original ROM and recovery untouched.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
-          for file in kyleve-build66-*.zip clock.patch; do
+          for file in kyleve-build*.zip clock.patch upstream.patch; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
           done
