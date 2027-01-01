@@ -1,12 +1,12 @@
-name: Build 84 cosmetic initial black frame
+name: Build 89 DCS boot backlight gate
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build84-fb-black-frame
+      - test/build89-dsi-boot-blank
 jobs:
   kernel:
-    name: Build 84 kernel with initial black frame
+    name: Build 89 kernel with first-boot DCS backlight gate
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -172,6 +172,102 @@ jobs:
           git diff --check
           git diff -- drivers/video/broadcom/kona_fb.c
 
+      - name: Hold HX8369 DCS brightness off until initial black frame
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc/kernel
+          python3 - <<'PY'
+          p='drivers/video/broadcom/dsi/dsi.c'
+          with open(p) as f:
+              src=f.read()
+          def change(old,new):
+              global src
+              assert src.count(old)==1, (old,src.count(old))
+              src=src.replace(old,new,1)
+          change('static DispDrv_PANEL_t panel[1];',
+                 '''static DispDrv_PANEL_t panel[1];
+
+          /* Kyleve HX8369: only gate the first boot handoff. */
+          static bool boot_bl_pending = true;
+          static bool boot_bl_hold;
+          static u8 boot_bl_level = 0xa0;
+          static u8 boot_bl_control = 0x2c;
+
+          static void DSI_boot_bl_write(DispDrv_PANEL_t *pPanel, u8 reg, u8 val)
+          {
+              CSL_DSI_CMND_t msg;
+              u8 data[2] = { reg, val };
+
+              msg.dsiCmnd = DSI_DT_SH_DCS_WR_P1;
+              msg.msg = data;
+              msg.msgLen = 2;
+              msg.vc = pPanel->cmnd_mode->vc;
+              msg.isLP = pPanel->disp_info->cmnd_LP;
+              msg.isLong = FALSE;
+              msg.endWithBta = FALSE;
+              msg.reply = NULL;
+              if (CSL_DSI_SendPacket(pPanel->clientH, &msg, FALSE) != CSL_LCD_OK)
+                  DSI_ERR("Boot backlight DCS write 0x%02x failed\\n", reg);
+          }
+
+          static void DSI_boot_bl_blank(DispDrv_PANEL_t *pPanel)
+          {
+              DSI_boot_bl_write(pPanel, 0x51, 0x00);
+              /* Preserve brightness control and dimming, clear BL bit. */
+              DSI_boot_bl_write(pPanel, 0x53, 0x28);
+          }''')
+          change('\tif (reset_skip)\n\t\thw_reset(drvH, FALSE);',
+                 '''\tboot_bl_hold = boot_bl_pending;
+          \tif (boot_bl_hold && g_display_enabled)
+          \t\tDSI_boot_bl_blank(pPanel);
+          \tif (reset_skip)
+          \t\thw_reset(drvH, FALSE);''')
+          change('static void DSI_ExecCmndList(DispDrv_PANEL_t *pPanel, char *buff)\n{\n\tCSL_DSI_CMND_t msg;\n\tint res = 0;',
+                 '''static void DSI_ExecCmndList(DispDrv_PANEL_t *pPanel, char *buff)
+          {
+          \tCSL_DSI_CMND_t msg;
+          \tint res = 0;
+          \tu8 boot_msg[2];''')
+          change('\t\t\tmsg.isLong = len > 2;\n\t\t\tmsg.msg = buff;\n\t\t\tmsg.msgLen = len;',
+                 '''\t\t\tmsg.isLong = len > 2;
+          \t\t\tmsg.msg = buff;
+          \t\t\t/* Mask only the first boot's DCS backlight commands.
+          \t\t\t * Keep the original panel tables and delays intact. */
+          \t\t\tif (boot_bl_hold) {
+          \t\t\t\tif (len == 1 && (u8)buff[0] == 0x29)
+          \t\t\t\t\tDSI_boot_bl_blank(pPanel);
+          \t\t\t\tif (len == 2 && (u8)buff[0] == 0x51) {
+          \t\t\t\t\tboot_bl_level = (u8)buff[1];
+          \t\t\t\t\tboot_msg[0] = 0x51;
+          \t\t\t\t\tboot_msg[1] = 0;
+          \t\t\t\t\tmsg.msg = boot_msg;
+          \t\t\t\t} else if (len == 2 && (u8)buff[0] == 0x53) {
+          \t\t\t\t\tboot_bl_control = (u8)buff[1];
+          \t\t\t\t\tboot_msg[0] = 0x53;
+          \t\t\t\t\tboot_msg[1] = boot_bl_control & ~0x04;
+          \t\t\t\t\tmsg.msg = boot_msg;
+          \t\t\t\t}
+          \t\t\t}
+          \t\t\tmsg.msgLen = len;''')
+          change('\t\t\tpPanel->pwrState = STATE_SCREEN_ON;\n\t\t\tDSI_INFO("SCREEN ON\\n");',
+                 '''\t\t\t/* kona_fb has submitted the initial black frame and
+          \t\t\t * waited for a video vsync (bounded timeout). */
+          \t\t\tif (boot_bl_hold) {
+          \t\t\t\tboot_bl_hold = false;
+          \t\t\t\tboot_bl_pending = false;
+          \t\t\t\tDSI_boot_bl_write(pPanel, 0x51, boot_bl_level);
+          \t\t\t\tDSI_boot_bl_write(pPanel, 0x53, boot_bl_control);
+          \t\t\t}
+          \t\t\tpPanel->pwrState = STATE_SCREEN_ON;
+          \t\t\tDSI_INFO("SCREEN ON\\n");''')
+          with open(p,'w') as f:
+              f.write(src)
+          PY
+          git diff --check
+          test "$(git diff --name-only | wc -l)" -eq 7
+          git diff -- drivers/video/broadcom/dsi/dsi.c
+
       - name: Compile kernel only
         shell: bash
         run: |
@@ -242,9 +338,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build84-fb-black-frame-${{ github.run_number }}"
+          TAG="build89-dsi-boot-blank-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 84 CPU, config and exact build66 ramdisk unchanged. Existing initial framebuffer clear plus a black buffer update through the existing display driver before CTRL_SCREEN_ON, with bounded video vsync wait. No panel tables, timing, governor, scheduler or ROM changes. Device testing required.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 89 CPU, config and exact build66 ramdisk unchanged. Build 85 black frame plus first-boot DCS 0x51/0x53 brightness gating before panel reset and during initial wake; restore after screen-on sequence. No GPIO experiment, panel table, timing, governor, scheduler or ROM changes. Device testing required.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
