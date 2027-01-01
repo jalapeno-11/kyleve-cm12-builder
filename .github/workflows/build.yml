@@ -1,9 +1,9 @@
-name: Build 77 ramdisk-only SELinux test
+name: Build 75 exact overclock kernel with 160 MiB ZRAM
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build77-ramdisk-enforcing
+      - test/build75-zram160
 jobs:
   repack:
     runs-on: ubuntu-22.04
@@ -12,20 +12,20 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Download exact build 77 and original rollback
+      - name: Download exact known-good build 75
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p /tmp/repack
           cd /tmp/repack
-          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/build66-selinux-bootparam-stock-77" > release.json
-          for file in boot-selinux-stock.img zImage kyleve-build66-restore-stock.zip; do
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/build66-kernel-oc-ondemand-sio-1500-75" > release.json
+          for file in kyleve-build66-oc-1500-ondemand-sio-experimental.zip; do
             url=$(python3 -c 'import json,sys; a=[a for a in json.load(open("release.json"))["assets"] if a["name"]==sys.argv[1]]; assert len(a)==1; print(a[0]["url"])' "$file")
             curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$url" -o "$file"
           done
-          sha256sum boot-selinux-stock.img zImage kyleve-build66-restore-stock.zip
+          echo '72db4bd7922ca920f8bb4bd1c3baa8f84863e64a0696a3e9e32429c053fd6d10  kyleve-build66-oc-1500-ondemand-sio-experimental.zip' | sha256sum -c -
 
-      - name: Repack only the requested init change
+      - name: Repack only the existing ZRAM size
         shell: bash
         run: |
           set -euo pipefail
@@ -52,20 +52,19 @@ jobs:
                   h.update(d)
                   h.update(struct.pack('<I',len(d)))
               return h.digest()
-          b=open('boot-selinux-stock.img','rb').read()
-          zimage=open('zImage','rb').read()
-          with zipfile.ZipFile('kyleve-build66-restore-stock.zip') as z:
+          with zipfile.ZipFile('kyleve-build66-oc-1500-ondemand-sio-experimental.zip') as z:
               assert z.testzip() is None
-              original=z.read('boot.img')
+              b=z.read('boot.img')
               updater=z.read('META-INF/com/google/android/update-binary')
               script=z.read('META-INF/com/google/android/updater-script')
           p,ro,so,k,r,s,d=parse(b)
-          assert k==zimage and r==parse(original)[4]
+          assert hashlib.sha256(k).hexdigest()=='c3169924acf280bf0e35af00e30f04a8f312fee0b72ecf98da397127680b52ed'
           assert b[576:596]==digest(k,r,s,d)
           raw=gzip.decompress(r)
           pos=0
           output=bytearray()
           matches=[]
+          activation=False
           found_trailer=False
           align4=lambda n:(n+3)&~3
           while pos<len(raw):
@@ -84,9 +83,11 @@ jobs:
                   output.extend(raw[begin:])
                   found_trailer=True
                   break
-              if name.lstrip('./').startswith('init') and name.endswith('.rc'):
-                  pat=rb'(?m)^[ \t]*(?:write[ \t]+/sys/fs/selinux/enforce[ \t]+0|setenforce[ \t]+0)[ \t]*(?:#[^\r\n]*)?\r?\n'
-                  changed,n=re.subn(pat,b'',data)
+              if name.lstrip('./')=='init.hawaii_ss_kyleve.rc':
+                  activation=bool(re.search(rb'(?m)^[ \t]*swapon_all[ \t]+/?fstab\.hawaii_ss_kyleve\s*$',data))
+              if name.lstrip('./')=='fstab.hawaii_ss_kyleve':
+                  pat=rb'(?m)^(/dev/block/zram0[^\r\n]*\bzramsize=)268435456\b'
+                  changed,n=re.subn(pat,lambda m:m.group(1)+b'167772160',data)
                   if n:
                       matches.append((name,n))
                       new_header=bytearray(raw[begin:data_start])
@@ -97,7 +98,8 @@ jobs:
                       continue
               output.extend(raw[begin:end])
           assert found_trailer
-          assert len(matches)==1 and matches[0][0].lstrip('./')=='init.hawaii_ss_kyleve.rc' and matches[0][1]==1, matches
+          assert activation, 'original swapon_all missing'
+          assert len(matches)==1 and matches[0][0].lstrip('./')=='fstab.hawaii_ss_kyleve' and matches[0][1]==1, matches
           new_ramdisk=gzip.compress(bytes(output),compresslevel=9,mtime=0)
           header=bytearray(b[:p])
           struct.pack_into('<I',header,16,len(new_ramdisk))
@@ -106,31 +108,31 @@ jobs:
           result=bytes(header)+b[p:ro]+new_ramdisk+b'\0'*(align(len(new_ramdisk))-len(new_ramdisk))+b[so:]
           assert len(result)<=8388608
           pp,rr,ss,kk,rd,second,dt=parse(result)
-          assert kk==k==zimage and second==s and dt==d
+          assert kk==k and second==s and dt==d
           assert result[ss:]==b[so:]
           assert result[64:576]==b[64:576]
           assert result[576:596]==digest(kk,rd,second,dt)
           assert gzip.decompress(rd)==bytes(output)
-          open('kyleve-build77-enforcing-boot.img','wb').write(result)
+          open('kyleve-build75-zram160.img','wb').write(result)
           assert b'/dev/block/platform/sdhci.1/by-name/KERNEL' in script
-          with zipfile.ZipFile('kyleve-build77-enforcing-boot.zip','w',zipfile.ZIP_DEFLATED) as z:
+          with zipfile.ZipFile('kyleve-build75-zram160.zip','w',zipfile.ZIP_DEFLATED) as z:
               z.writestr('META-INF/com/google/android/update-binary',updater)
-              z.writestr('META-INF/com/google/android/updater-script',script.replace(b'Restore original build 66 boot image',b'GT-S7392 build77 SELinux init override removed'))
+              z.writestr('META-INF/com/google/android/updater-script',script.replace(b'GT-S7392 1500 MHz Ondemand and SIO defaults: experimental',b'GT-S7392 build75 exact kernel, ZRAM 160 MiB'))
               z.writestr('boot.img',result)
-          print('Removed only:',matches)
+          print('Changed only ZRAM disk size:',matches)
           print('Identical zImage SHA256:',hashlib.sha256(k).hexdigest())
           PY
-          sha256sum kyleve-build77-enforcing-boot.img kyleve-build77-enforcing-boot.zip
+          sha256sum kyleve-build75-zram160.img kyleve-build75-zram160.zip
 
       - name: Publish repacked boot image and flashable ZIP
         shell: bash
         run: |
           set -euo pipefail
           cd /tmp/repack
-          TAG="build77-enforcing-ramdisk-${{ github.run_number }}"
+          TAG="build75-zram160-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"No compilation. Exact build77 zImage and build66 ramdisk, only explicit permissive write removed. Enforcing boot not yet device-tested.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"No compilation. Exact build75 overclock zImage and original ramdisk except ZRAM size 256 MiB to 160 MiB. Existing init swapon_all preserved. SELinux and CPU/scheduler behavior unchanged. Device test pending.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
-          for file in kyleve-build77-enforcing-boot.img kyleve-build77-enforcing-boot.zip; do
+          for file in kyleve-build75-zram160.img kyleve-build75-zram160.zip; do
             curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
           done
