@@ -1,12 +1,12 @@
-name: Build 90 restore wake brightness
+name: Build 92 default 675 MHz minimum
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build90-wake-brightness
+      - test/build92-min675
 jobs:
   kernel:
-    name: Build 90 kernel with cached wake brightness
+    name: Build 92 kernel with native NORMAL OPP minimum
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -105,7 +105,17 @@ jobs:
           # 312000 kHz; normal and turbo are derived from the 2.7GHz PLL.
           change('arch/arm/plat-kona/kona_cpufreq.c',
                  'policy->max = 1200000; /* Disable OC by default */',
-                 'policy->max = min(policy->cpuinfo.max_freq, 1350000U);')
+                 '''policy->max = min(policy->cpuinfo.max_freq, 1350000U);
+          \t/* Default to the existing NORMAL OPP: about 675 MHz with
+          \t * the 2.7 GHz PLL, or 500 MHz on the stock PLL fallback.
+          \t * Keep the 312 MHz OPP available for manual selection. */
+          \tfor (i = 0; i < pdata->num_freqs; i++) {
+          \t\tif (pdata->freq_tbl[i].opp == PI_OPP_NORMAL &&
+          \t\t    pdata->freq_tbl[i].cpu_freq <= policy->max) {
+          \t\t\tpolicy->min = pdata->freq_tbl[i].cpu_freq;
+          \t\t\tbreak;
+          \t\t}
+          \t}''')
           PY
           git diff --check
           test "$(git diff --name-only | wc -l)" -eq 5
@@ -320,9 +330,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build90-wake-brightness-${{ github.run_number }}"
+          TAG="build92-min675-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 90 CPU, config and exact build66 ramdisk unchanged. Build 85 black-frame code retained. DSI caches last nonzero hardware brightness and substitutes it only on resume; cold boot, panel tables, timings, governor, scheduler and ROM unchanged. Device testing required.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 90 kernel base with NORMAL OPP as the default minimum frequency, nominal 675 MHz; max 1350 MHz. 312 MHz remains selectable. Exact build66 ramdisk and defconfig unchanged. Build 85 black-frame code retained. DSI caches last nonzero hardware brightness and substitutes it only on resume; cold boot, panel tables, timings, governor, scheduler and ROM unchanged. Device testing required.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
