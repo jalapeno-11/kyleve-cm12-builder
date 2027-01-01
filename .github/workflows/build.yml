@@ -1,4 +1,4 @@
-name: GT-S7392 dual tree enforcing tests (Build 66 kernel)
+name: GT-S7392 dual tree normal boot tests (Build 66 kernel)
 on:
   workflow_dispatch:
   push:
@@ -102,16 +102,7 @@ jobs:
               # Match Build 66's physical boot offsets and system partition budget.
               s = re.sub(r'(?m)^BOARD_SYSTEMIMAGE_PARTITION_SIZE\s*:=.*$', 'BOARD_SYSTEMIMAGE_PARTITION_SIZE := 943718400',s)
               s += '\nBOARD_KERNEL_OFFSET := 0x00008000\nBOARD_KERNEL_TAGS_OFFSET := 0x00000100\n'
-          # Request cold boot enforcing; preserve kernel config and allow setenforce for diagnostics.
-          s += '\nBOARD_KERNEL_CMDLINE += androidboot.selinux=enforcing\n'
           open(p,'w').write(s)
-          for folder, dirs, files in os.walk(root):
-              for f in files:
-                  if not f.endswith('.rc'): continue
-                  p = os.path.join(folder,f)
-                  s = open(p).read()
-                  n = re.sub(r'(?m)^\s*(?:write\s+/sys/fs/selinux/enforce\s+0|setenforce\s+0)\s*$', '\n    # Removed explicit permissive override for enforcing test',s)
-                  if n != s: open(p,'w').write(n)
           PY
           grep -E '^(TARGET_KERNEL_|TARGET_OTA_ASSERT_DEVICE|BOARD_KERNEL_CMDLINE|TARGET_CPU_SMP)' device/samsung/kyleve/BoardConfig.mk
           grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' "$KERNEL/arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig"
@@ -140,12 +131,6 @@ jobs:
           for file in libtiming.so libh264_dummy_enc.so libmpeg4_enc_sp.so; do
             test -s "out/target/product/kyleve/system/lib/$file" || exit 1
           done
-          python <<'PY'
-          p = 'out/target/product/kyleve/boot.img'
-          b = open(p,'rb').read()
-          assert b[:8] == 'ANDROID!'
-          assert 'androidboot.selinux=enforcing' in b[64:576], 'Enforcing flag missing from boot header'
-          PY
 
       - name: Upload Finished ROM Zip to Releases
         shell: bash
@@ -159,7 +144,7 @@ jobs:
           test -n "$ZIP" && test -s "$ZIP"
           sha256sum "$ZIP"
           NAME=$(basename "$ZIP")
-          TAG="${VARIANT}-enforcing-${{ github.run_number }}"
+          TAG="${VARIANT}-normal-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
           RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
