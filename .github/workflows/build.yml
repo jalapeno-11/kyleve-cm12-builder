@@ -1,12 +1,12 @@
-name: Build 84 cosmetic initial black frame
+name: Build 85 experimental splash handoff
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build84-fb-black-frame
+      - test/build85-splash-handoff
 jobs:
   kernel:
-    name: Build 84 kernel with initial black frame
+    name: Kernel only: retain Samsung splash
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -172,6 +172,70 @@ jobs:
           git diff --check
           git diff -- drivers/video/broadcom/kona_fb.c
 
+      - name: Preserve reserved Samsung splash in initial framebuffer
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc/kernel
+          python3 - <<'PY'
+          def change(p, old, new):
+              with open(p) as f:
+                  s=f.read()
+              assert s.count(old)==1, (p,old,s.count(old))
+              with open(p,'w') as f:
+                  f.write(s.replace(old,new,1))
+          d='arch/arm/mach-hawaii/devices.c'
+          change(d, '#include <linux/bootmem.h>\n', '#include <linux/bootmem.h>\n#include <linux/mm.h>\n#include <linux/string.h>\n')
+          change(d, 'static unsigned int phys_bootloader_fb_size __initdata = 0;',
+                 'static unsigned int phys_bootloader_fb_size __initdata = 0;\nstatic unsigned int bootloader_fb_raw_size __initdata;')
+          change(d, 'phys_bootloader_fb_size = size;', 'phys_bootloader_fb_size = size;\n\t\tbootloader_fb_raw_size = size;')
+          change(d, 'void __init free_bootloader_fb(void)', r'''/*
+           * Copy only the known 480x800 32-bit splash from successfully
+           * reserved, directly mapped RAM. Never remap or retain this RAM.
+           */
+          bool __init copy_reserved_bootloader_fb(void *dst0, void *dst1, size_t size)
+          {
+              unsigned long first = phys_bootloader_fb_start;
+              unsigned long last;
+              void *src;
+              if (!first || size != 480U * 800U * 4U ||
+                  bootloader_fb_raw_size < size ||
+                  bootloader_fb_raw_size > SZ_2M ||
+                  phys_bootloader_fb_size < size ||
+                  first > ULONG_MAX - (size - 1))
+                  return false;
+              last = first + size - 1;
+              src = __va(first);
+              if (!virt_addr_valid(src) || !virt_addr_valid(__va(last)) ||
+                  !pfn_valid(__phys_to_pfn(first)) ||
+                  !pfn_valid(__phys_to_pfn(last)))
+                  return false;
+              memcpy(dst0, src, size);
+              memcpy(dst1, src, size);
+              return true;
+          }
+
+          void __init free_bootloader_fb(void)''')
+          p='drivers/video/broadcom/kona_fb.c'
+          change(p, 'extern void free_bootloader_fb(void);',
+                 'extern void free_bootloader_fb(void);\nextern bool copy_reserved_bootloader_fb(void *dst0, void *dst1, size_t size);')
+          change(p, '\t/* Paint it black (assuming default fb contents are all zero) */',
+                 r'''#ifdef CONFIG_PRERESERVE_BOOTLOADER_FB
+              /* Keep the cleared buffers as fallback if the splash is not usable. */
+              if (lcd_exist && fb->display_info->vmode &&
+                  fb->display_info->in_fmt == DISPDRV_FB_FORMAT_xRGB8888 &&
+                  width == 480 && height == 800 &&
+                  fb->display_info->Bpp == 4 && framesize / 2 >= 480U * 800U * 4U &&
+                  copy_reserved_bootloader_fb(fb->fb.screen_base,
+                      fb->fb.screen_base + framesize / 2, 480U * 800U * 4U))
+                  pr_info("kona_fb: copied reserved bootloader splash\n");
+          #endif
+              /* Submit the initialized splash or black fallback buffer. */''')
+          PY
+          git diff --check
+          test "$(git diff --name-only | wc -l)" -eq 6
+          git diff -- arch/arm/mach-hawaii/devices.c drivers/video/broadcom/kona_fb.c
+
       - name: Compile kernel only
         shell: bash
         run: |
@@ -242,9 +306,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build84-fb-black-frame-${{ github.run_number }}"
+          TAG="build85-splash-handoff-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 84 CPU, config and exact build66 ramdisk unchanged. Existing initial framebuffer clear plus a black buffer update through the existing display driver before CTRL_SCREEN_ON, with bounded video vsync wait. No panel tables, timing, governor, scheduler or ROM changes. Device testing required.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 85 CPU, config, exact build66 ramdisk and bounded initial frame update unchanged. Copy reserved 480x800 32-bit Samsung splash into both initialized buffers when validated, else use existing black fallback. No panel tables, timing, governor, scheduler or ROM changes. Experimental; device testing required.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
