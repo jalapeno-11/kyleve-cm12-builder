@@ -1,12 +1,12 @@
-name: Build 90 restore wake brightness
+name: Build 91 guarded bootloader IOMMU handover
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build90-wake-brightness
+      - test/build91-iommu-handover
 jobs:
   kernel:
-    name: Build 90 kernel with cached wake brightness
+    name: Build 91 kernel with guarded splash scanout handover
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -250,6 +250,117 @@ jobs:
           test "$(git diff --name-only | wc -l)" -eq 7
           git diff -- drivers/video/broadcom/dsi/dsi.c
 
+      - name: Preserve bootloader scanout across the IOMMU address handover
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc/kernel
+          python3 - <<'PY'
+          def change(p,old,new):
+              with open(p) as f:
+                  src=f.read()
+              assert src.count(old)==1, (p,old,src.count(old))
+              with open(p,'w') as f:
+                  f.write(src.replace(old,new,1))
+          p='arch/arm/mach-hawaii/devices.c'
+          change(p,'void __init free_bootloader_fb(void)\n{',
+                 '''/* Only expose the actually reserved bootloader RAM range. */
+          int __init get_reserved_bootloader_fb(unsigned int *start,
+          \t\t\t\t\t      unsigned int *size)
+          {
+          \tif (!phys_bootloader_fb_start || !phys_bootloader_fb_size)
+          \t\treturn -ENOENT;
+          \t*start = phys_bootloader_fb_start;
+          \t*size = phys_bootloader_fb_size;
+          \treturn 0;
+          }
+
+          void __init free_bootloader_fb(void)
+          {''')
+          p='drivers/video/broadcom/kona_fb.c'
+          change(p,'#if !defined (CONFIG_BCM_IOVMM) || !defined (CONFIG_PRERESERVE_BOOTLOADER_FB)\nstatic int kona_fb_direct_map',
+                 'static int kona_fb_direct_map')
+          change(p,'\treturn ret;\n}\n#endif\n\nstatic int kona_fb_direct_unmap',
+                 '\treturn ret;\n}\n\nstatic int kona_fb_direct_unmap')
+          change(p,'extern void free_bootloader_fb(void);',
+                 '''extern void free_bootloader_fb(void);
+          extern int get_reserved_bootloader_fb(unsigned int *start,
+          \t\t\t\t      unsigned int *size);''')
+          change(p,'\tint lcd_check =0;\n',
+                 '''\tint lcd_check =0;
+          #if defined(CONFIG_PRERESERVE_BOOTLOADER_FB) && defined(CONFIG_IOMMU_API) && defined(CONFIG_BCM_IOVMM)
+          \tunsigned int bootfb_start = 0, bootfb_size = 0;
+          \tbool bootfb_mapped = false;
+          #endif
+          ''')
+          change(p,'#ifdef CONFIG_IOMMU_API\n\tif (bcm_iommu_enable(&pdev->dev) < 0)',
+                 '''#if defined(CONFIG_PRERESERVE_BOOTLOADER_FB) && defined(CONFIG_IOMMU_API) && defined(CONFIG_BCM_IOVMM)
+          \t/* The MM IOVA pools start at 0xc0000000 on Kyleve. While
+          \t * AXIPV is still fetching the splash from physical RAM,
+          \t * give that reserved range a temporary identity mapping.
+          \t * Do not guess or map any unreserved address. */
+          \tif (g_display_enabled && fb->display_info->vmode && lcd_exist &&
+          \t    !get_reserved_bootloader_fb(&bootfb_start, &bootfb_size) &&
+          \t    bootfb_start >= 0x80000000U && bootfb_start < 0xc0000000U &&
+          \t    bootfb_size >= framesize / 2 &&
+          \t    bootfb_size <= 0x800000U &&
+          \t    bootfb_size <= 0xc0000000U - bootfb_start &&
+          \t    !(bootfb_start & ~PAGE_MASK) &&
+          \t    !(bootfb_size & ~PAGE_MASK)) {
+          \t\tu32 cur = readl(KONA_AXIPV_VA + REG_CUR_FRAME);
+          \t\tu32 next = readl(KONA_AXIPV_VA + REG_NXT_FRAME);
+          \t\tu32 last = bootfb_start + bootfb_size - framesize / 2;
+          \t\tif (cur >= bootfb_start && cur <= last &&
+          \t\t    (!next || (next >= bootfb_start && next <= last)) &&
+          \t\t    !kona_fb_direct_map(fb, bootfb_size, bootfb_start,
+          \t\t\t\t       bootfb_start)) {
+          \t\t\tbootfb_mapped = true;
+          \t\t\tpr_info("kona_fb: reserved splash identity mapped\\n");
+          \t\t}
+          \t}
+          #endif
+          #ifdef CONFIG_IOMMU_API
+          \tif (bcm_iommu_enable(&pdev->dev) < 0)''')
+          change(p,'\t/* Display on after painted blank */\n',
+                 '''#if defined(CONFIG_PRERESERVE_BOOTLOADER_FB) && defined(CONFIG_IOMMU_API) && defined(CONFIG_BCM_IOVMM)
+          \tif (bootfb_mapped) {
+          \t\tint i;
+          \t\t/* A vsync alone does not prove the DMA address latched.
+          \t\t * Wait for AXIPV to report the new black buffer, then
+          \t\t * retire the temporary mapping. Never free live RAM. */
+          \t\tfor (i = 0; i < 100; i++) {
+          \t\t\tu32 cur = readl(KONA_AXIPV_VA + REG_CUR_FRAME);
+          \t\t\tu32 next = readl(KONA_AXIPV_VA + REG_NXT_FRAME);
+          \t\t\tif (cur == (u32)dma_addr &&
+          \t\t\t    (!next || next == (u32)dma_addr))
+          \t\t\t\tbreak;
+          \t\t\tusleep_range(1000, 1100);
+          \t\t}
+          \t\tif (i < 100) {
+          \t\t\t/* Let one further scanout period drain. */
+          \t\t\tusleep_range(16666, 17000);
+          \t\t\tif (!kona_fb_direct_unmap(fb, bootfb_size, bootfb_start))
+          \t\t\t\tbootfb_mapped = false;
+          \t\t} else {
+          \t\t\tpr_warn("kona_fb: splash still live, retaining mapping and reservation\\n");
+          \t\t}
+          \t}
+          #endif
+
+          \t/* Display on after painted blank */
+          ''')
+          change(p,'#ifdef CONFIG_PRERESERVE_BOOTLOADER_FB\n\tfree_bootloader_fb();\n#endif',
+                 '''#ifdef CONFIG_PRERESERVE_BOOTLOADER_FB
+          #if defined(CONFIG_IOMMU_API) && defined(CONFIG_BCM_IOVMM)
+          \tif (!bootfb_mapped)
+          #endif
+          \t\tfree_bootloader_fb();
+          #endif''')
+          PY
+          git diff --check
+          test "$(git diff --name-only | wc -l)" -eq 8
+          git diff -- drivers/video/broadcom/kona_fb.c arch/arm/mach-hawaii/devices.c
+
       - name: Compile kernel only
         shell: bash
         run: |
@@ -320,9 +431,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build90-wake-brightness-${{ github.run_number }}"
+          TAG="build91-iommu-handover-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 90 CPU, config and exact build66 ramdisk unchanged. Build 85 black-frame code retained. DSI caches last nonzero hardware brightness and substitutes it only on resume; cold boot, panel tables, timings, governor, scheduler and ROM unchanged. Device testing required.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 91 CPU, config and exact build66 ramdisk unchanged. Build 90 wake brightness and black-frame logic retained. Temporarily identity-map only the verified reserved bootloader framebuffer during the IOMMU switch; retire after AXIPV reports the black buffer. No LCD commands, timing, frequency, governor, scheduler or ROM changes. Device testing required.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
