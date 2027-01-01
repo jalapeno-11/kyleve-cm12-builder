@@ -75,8 +75,17 @@ jobs:
               echo 'cbe65974f131c508afd4a12d1e8629fc3d42efdd7d3b86f7a7c0b7b3d2bf0e15  kernel/sched/core.c' | sha256sum -c -
               grep -F 'unsigned long this_cpu_loadx(int i)' kernel/sched/core.c
             else
-              git apply --check "/tmp/oc/upstream-3.4.$from-$to.patch"
-              git apply "/tmp/oc/upstream-3.4.$from-$to.patch"
+              # Exact three-way merges preserving vendor HID IDs and ZRAM
+              # reclaim hooks, with all upstream 3.4.7 modifications retained.
+              echo 'c5e9b6488b000beeaad27548f45d6d13578941f7365aece65e226d4aa8f47146  drivers/hid/hid-ids.h' | sha256sum -c -
+              echo '9d095d53a4595586e70b779179eaf57eb1b0fab346826417d2dadbba61eb672b  mm/vmscan.c' | sha256sum -c -
+              printf '%s' 'LS0tIGEvZHJpdmVycy9oaWQvaGlkLWlkcy5oCisrKyBiL2RyaXZlcnMvaGlkL2hpZC1pZHMuaApAQCAtMTYwLDYgKzE2MCw5IEBACiAjZGVmaW5lIFVTQl9WRU5ET1JfSURfQVZFUk1FRElBCQkweDA3Y2EKICNkZWZpbmUgVVNCX0RFVklDRV9JRF9BVkVSX0ZNX01SODAwCTB4YjgwMAogCisjZGVmaW5lIFVTQl9WRU5ET1JfSURfQkFBTlRPCQkweDI0NTMKKyNkZWZpbmUgVVNCX0RFVklDRV9JRF9CQUFOVE9fTVRfMTkwVzIJMHgwMTAwCisKICNkZWZpbmUgVVNCX1ZFTkRPUl9JRF9CRUxLSU4JCTB4MDUwZAogI2RlZmluZSBVU0JfREVWSUNFX0lEX0ZMSVBfS1ZNCQkweDMyMDEKIApAQCAtNjUyLDYgKzY1NSw5IEBACiAjZGVmaW5lIFVTQl9ERVZJQ0VfSURfU0FNU1VOR19XSVJFTEVTU19LQkQJMHg3MDIxCiAjZGVmaW5lIFVTQl9ERVZJQ0VfSURfU0FNU1VOR19XSVJFTEVTU19LQkRfTU9VU0UJMHgwNjAwCiAKKyNkZWZpbmUgVVNCX1ZFTkRPUl9JRF9TRU5OSEVJU0VSCTB4MTM5NQorI2RlZmluZSBVU0JfREVWSUNFX0lEX1NFTk5IRUlTRVJfQlRENTAwVVNCCTB4MDAyYworCiAjZGVmaW5lIFVTQl9WRU5ET1JfSURfU0lHTUFfTUlDUk8JMHgxYzRmCiAjZGVmaW5lIFVTQl9ERVZJQ0VfSURfU0lHTUFfTUlDUk9fS0VZQk9BUkQJMHgwMDAyCiAKLS0tIGEvbW0vdm1zY2FuLmMKKysrIGIvbW0vdm1zY2FuLmMKQEAgLTMyNTYsNyArMzI1NiwxMCBAQAogI2VuZGlmIC8qIENPTkZJR19aUkFNX0ZPUl9BTkRST0lEICovCiAKIAkJc2V0X3BnZGF0X3BlcmNwdV90aHJlc2hvbGQocGdkYXQsIGNhbGN1bGF0ZV9ub3JtYWxfdGhyZXNob2xkKTsKLQkJc2NoZWR1bGUoKTsKKworCQlpZiAoIWt0aHJlYWRfc2hvdWxkX3N0b3AoKSkKKwkJCXNjaGVkdWxlKCk7CisKIAkJc2V0X3BnZGF0X3BlcmNwdV90aHJlc2hvbGQocGdkYXQsIGNhbGN1bGF0ZV9wcmVzc3VyZV90aHJlc2hvbGQpOwogCX0gZWxzZSB7CiAJCWlmIChyZW1haW5pbmcpCg==' | base64 -d > /tmp/oc/hid-vmscan-merged.patch
+              git apply --check --exclude=drivers/hid/hid-ids.h --exclude=mm/vmscan.c "/tmp/oc/upstream-3.4.$from-$to.patch"
+              git apply --exclude=drivers/hid/hid-ids.h --exclude=mm/vmscan.c "/tmp/oc/upstream-3.4.$from-$to.patch"
+              git apply --check /tmp/oc/hid-vmscan-merged.patch
+              git apply /tmp/oc/hid-vmscan-merged.patch
+              echo '542fc17daf507d9fdb89eabb420e527841de939e396e3c0a1fc5f0c7a647c950  drivers/hid/hid-ids.h' | sha256sum -c -
+              echo '6e638787b31e0cab0f9b997f818fefdeaf6385657ede4a29f37da8cad74cf291  mm/vmscan.c' | sha256sum -c -
             fi
             grep -Fx "SUBLEVEL = $to" Makefile
           done
