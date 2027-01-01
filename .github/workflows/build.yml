@@ -1,12 +1,12 @@
-name: Build 84 cosmetic initial black frame
+name: Build 85 early backlight blank
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build84-fb-black-frame
+      - test/build85-backlight-blank
 jobs:
   kernel:
-    name: Build 84 kernel with initial black frame
+    name: Build 85 kernel with boot-only backlight blank
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -172,6 +172,70 @@ jobs:
           git diff --check
           git diff -- drivers/video/broadcom/kona_fb.c
 
+      - name: Blank declared backlight GPIO during framebuffer probe only
+        shell: bash
+        run: |
+          set -e
+          cd /tmp/oc/kernel
+          python3 - <<'PY'
+          p='drivers/video/broadcom/kona_fb.c'
+          board=open('arch/arm/mach-hawaii/dev-hawaii_kyleve.c').read()
+          assert '.ctrl_pin = 24,' in board
+          assert 'CONFIG_BACKLIGHT_TPS61158=y' in open('arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig').read()
+          with open(p) as f:
+              text=f.read()
+          start=text.index('static int __ref kona_fb_probe(')
+          end=text.index('static int kona_fb_reboot_cb(',start)
+          original=text[start:end]
+          probe=original
+          def change(old,new):
+              global probe
+              assert probe.count(old)==1, old
+              probe=probe.replace(old,new,1)
+          change('\tint lcd_check =0;\n',
+                 '\tint lcd_check =0;\n\tbool boot_bl_held = false;\n')
+          change('\tfb = kzalloc(sizeof(struct kona_fb), GFP_KERNEL);',
+                 '''\t/* Board TPS61158 ctrl_pin is GPIO24. Never remux or steal it.
+          \t * Only hold a previously high line; leave an inactive or
+          \t * unavailable GPIO alone. Restore its original level on exit.
+          \t */
+          #if defined(CONFIG_MACH_HAWAII_SS_KYLEVE) && defined(CONFIG_BACKLIGHT_TPS61158)
+          \tif (!gpio_request(24, "boot-fb-backlight")) {
+          \t\tif (gpio_get_value(24) > 0 &&
+          \t\t    !gpio_direction_output(24, 0))
+          \t\t\tboot_bl_held = true;
+          \t\telse
+          \t\t\tgpio_free(24);
+          \t}
+          #endif
+          \tfb = kzalloc(sizeof(struct kona_fb), GFP_KERNEL);''')
+          change('\tatomic_set(&fb->is_fb_registered, 1);',
+                 '''\t/* The original black frame update and screen-on are complete
+          \t * (or the bounded wait logged a timeout). Fail open rather
+          \t * than leave the phone with a permanently dark screen.
+          \t */
+          \tif (boot_bl_held) {
+          \t\tgpio_set_value(24, 1);
+          \t\tgpio_free(24);
+          \t\tboot_bl_held = false;
+          \t}
+          \tatomic_set(&fb->is_fb_registered, 1);''')
+          change('err_fb_alloc_failed:\n',
+                 '''err_fb_alloc_failed:
+          \tif (boot_bl_held) {
+          \t\tgpio_set_value(24, 1);
+          \t\tgpio_free(24);
+          \t}
+          ''')
+          assert probe.index('gpio_direction_output(24, 0)') < probe.index('ret = enable_display(fb);')
+          assert probe.index('memset(fb->fb.screen_base, 0x00, fb->fb.fix.smem_len);') < probe.index('Initial black frame vsync timeout') < probe.index('gpio_set_value(24, 1);')
+          with open(p,'w') as f:
+              f.write(text[:start]+probe+text[end:])
+          PY
+          git diff --check
+          test "$(git diff --name-only | wc -l)" -eq 6
+          git diff -- drivers/video/broadcom/kona_fb.c
+
       - name: Compile kernel only
         shell: bash
         run: |
@@ -242,9 +306,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build84-fb-black-frame-${{ github.run_number }}"
+          TAG="build85-backlight-blank-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 84 CPU, config and exact build66 ramdisk unchanged. Existing initial framebuffer clear plus a black buffer update through the existing display driver before CTRL_SCREEN_ON, with bounded video vsync wait. No panel tables, timing, governor, scheduler or ROM changes. Device testing required.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Build 85 baseline unchanged except boot-only GPIO24 backlight hold in kona_fb_probe. Board declares GPIO24 as TPS61158 control; no pinmux changes. GPIO is restored after screen-on and initial frame wait or on failure. Hardware effect unverified. Exact build66 ramdisk, no ROM or config changes.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in boot.img; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
