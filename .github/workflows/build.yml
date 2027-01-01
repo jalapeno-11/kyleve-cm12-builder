@@ -1,17 +1,17 @@
-name: Build #66 direct 1500 MHz Ondemand SIO kernel
+name: Build 66 exact baseline - 1350 MHz CPU only
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/build66-kernel-oc15-ondemand-sio
+      - test/build66-oc1350-only
 jobs:
   kernel:
-    name: Direct kernel OC ${{ matrix.mhz }} MHz (Ondemand and SIO defaults)
+    name: Kernel only - 1350 MHz, stock build66 settings
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
-        mhz: [1500]
+        mhz: [1350]
     container:
       image: debian:jessie
     permissions:
@@ -52,93 +52,63 @@ jobs:
           test "$(git -C kernel rev-parse HEAD)" = 5b037e4dea0c896c2a7b3020c8b1c8b65d29be84
           git clone --depth=1 --branch android-5.1.1_r37 https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8 toolchain
           /tmp/oc/toolchain/bin/arm-eabi-gcc --version
-          sha256sum original-boot.img
+          echo 'c330b2dfb47b4d2a8fb6024766fbf79514b32347dafe05ce1a86931c705a7ec0  original-boot.img' | sha256sum -c -
 
-      - name: Enable native 1500 MHz PLL with experimental 1200 MHz voltage table
+      - name: Change only the native A9 CPU clock to 1350 MHz
         shell: bash
         run: |
           set -e
           cd /tmp/oc/kernel
           python3 - <<'PY'
-          import os
-          mhz=int(os.environ['MAX_MHZ'])
-          target={1200:2,1500:3}[mhz]
           def change(p,old,new):
               with open(p) as f:
                   s=f.read()
               assert s.count(old)==1, (p,old,s.count(old))
               with open(p,'w') as f:
                   f.write(s.replace(old,new,1))
-          cfg='arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig'
-          change(cfg,'# CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE is not set','CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE=y')
-          drv='arch/arm/plat-kona/kona_cpufreq.c'
-          change(drv,'#include <mach/pwr_mgr.h>','#include <mach/pwr_mgr.h>\n#ifdef CONFIG_KONA_AVS\n#include <mach/avs.h>\n#endif')
-          # Retain controlled runtime recovery to stock; direct boot profile below.
-          change(drv,'if (count > ARRAY_SIZE(input_str))\n\t\tlen = ARRAY_SIZE(input_str);','if (count >= ARRAY_SIZE(input_str))\n\t\tlen = ARRAY_SIZE(input_str) - 1;')
-          change(drv,'sscanf(&input_str[0], "%d", &pll_val);','''if (sscanf(&input_str[0], "%%u", &pll_val) != 1)
-                      return -EINVAL;
-                  /* 1=stock; only the selected experimental profile is allowed. */
-                  if (pll_val != 1 && pll_val != %d)
-                      return -EINVAL;
-          #ifdef CONFIG_KONA_AVS
-                  if (pll_val != 1 && avs_get_ate_freq() != A9_FREQ_UNKNOWN &&
-                          avs_get_ate_freq() < A9_FREQ_1200_MHZ)
-                      return -EINVAL;
-          #endif''' % target)
-          change(drv,'int i, ret = 0;\n\n\tmemset(input_str','int i, ret = 0, profile_error = 0;\n\n\tmemset(input_str')
-          change(drv,'printk(KERN_ALERT "Unsuccesful Operation\\n");\n\t\treturn 0;','''printk(KERN_ALERT "OC profile failed; restoring original PLL\\n");
-                      profile_error = ret;
-                      ret = mach_config_a9_pll(1, 1);
-                      if (ret)
-                          return ret;''')
-          change(drv,'ret = cpufreq_register_driver(&kona_cpufreq_driver);\n\n\n\treturn count;','ret = cpufreq_register_driver(&kona_cpufreq_driver);\n\tif (ret)\n\t\treturn ret;\n\tif (profile_error)\n\t\treturn profile_error;\n\treturn count;')
-          change(drv,'("config_ops_set", S_IRUSR,','("config_ops_set", S_IRUSR | S_IWUSR,')
-          if mhz==1500:
-              # No 1.5GHz LUT exists. On explicit opt-in, reuse the existing
-              # 1.2GHz voltage profile, retaining AVS checks; no new voltages.
-              change('arch/arm/mach-hawaii/pm_params.c','case CONFIG_A9_PLL_3GHZ:\n\t\tfreq_id = A9_FREQ_1500_MHZ;','case CONFIG_A9_PLL_3GHZ:\n\t\t/* Experimental: use existing 1.2GHz voltage LUT, no added voltage. */\n\t\tfreq_id = A9_FREQ_1200_MHZ;')
-              change(drv,'char out_str[20];','char out_str[40];')
-              change(drv,'\treturn simple_read_from_buffer(user_buf, count, ppos,\n\t\t\tout_str, len);\n}\n\n__weak int mach_config_a9_pll','\telse if (kona_cpufreq->freq_map[kona_cpufreq->no_of_opps-1].cpu_freq >= 1490000 &&\n\t         kona_cpufreq->freq_map[kona_cpufreq->no_of_opps-1].cpu_freq <= 1500000)\n\t\tlen += snprintf(out_str+len, sizeof(out_str)-len, "1.5GHz experimental OPs Set\\n");\n\treturn simple_read_from_buffer(user_buf, count, ppos,\n\t\t\tout_str, len);\n}\n\n__weak int mach_config_a9_pll')
-              # Use Broadcom's original 1.2 GHz table during early boot; never invent 1.5 GHz voltages.
-              change('arch/arm/mach-hawaii/pm_params.c','get_sr_vlt_table(SILICON_TYPE_SLOW, A9_FREQ_1000_MHZ);','get_sr_vlt_table(SILICON_TYPE_SLOW, A9_FREQ_1200_MHZ);')
-              # Configure the genuine 3GHz A9 PLL (CPU channel 1 divided by two).
-              change('arch/arm/mach-hawaii/pwr_mgr.c','mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);','''if (mach_config_a9_pll(CONFIG_A9_PLL_3GHZ, update_vlt_tbl)) {
-                      pr_err("Experimental 1.5GHz PLL failed, restoring 1GHz\\n");
-                      mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);
-                  }''')
-              # Preserve AVS silicon-type voltage selection, but intentionally select the
-              # experimental table based on the actual PLL, not the factory speed bin.
-              p='arch/arm/mach-hawaii/devices.c'
-              with open(p) as f:
-                  src=f.read()
-              start=src.index('void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)')
-              end=src.index('\nu32 vddvar_vret_lut[]',start)
-              assert 'pm_init_pmu_sr_vlt_map_table(silicon_type, freq_id);' in src[start:end]
-              replacement='''void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)
+          # New dedicated selector: 2.7 GHz A9 PLL, divided by two for 1.35 GHz.
+          # No new voltage values; borrow the existing 1.2 GHz LUT, as used
+          # in the prior 1.5 GHz experiment. This is still an unvalidated OC.
+          change('arch/arm/mach-hawaii/pm_params.h',
+                 '#define CONFIG_A9_PLL_3GHZ\t3',
+                 '#define CONFIG_A9_PLL_3GHZ\t3\n#define CONFIG_A9_PLL_2P7GHZ\t4')
+          change('arch/arm/mach-hawaii/pm_params.c',
+                 '\tcase CONFIG_A9_PLL_3GHZ:',
+                 '\tcase CONFIG_A9_PLL_2P7GHZ:\n\t\tfreq_id = A9_FREQ_1200_MHZ;\n\t\tvco_rate = 2700000000UL;\n\t\tbreak;\n\n\tcase CONFIG_A9_PLL_3GHZ:')
+          change('arch/arm/mach-hawaii/pm_params.c',
+                 'get_sr_vlt_table(SILICON_TYPE_SLOW, A9_FREQ_1000_MHZ);',
+                 'get_sr_vlt_table(SILICON_TYPE_SLOW, A9_FREQ_1200_MHZ);')
+          change('arch/arm/mach-hawaii/pwr_mgr.c',
+                 'mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);',
+                 '''if (mach_config_a9_pll(CONFIG_A9_PLL_2P7GHZ, update_vlt_tbl)) {
+                  pr_err("1350MHz PLL setup failed, restoring 1GHz\\n");
+                  mach_config_a9_pll(CONFIG_A9_PLL_2GHZ, update_vlt_tbl);
+              }''')
+          # Keep original AVS/factory-bin path for the fallback stock PLL.
+          # For the experiment only, select the existing 1.2GHz LUT by silicon type.
+          change('arch/arm/mach-hawaii/devices.c',
+                 'void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)\n{\n\tu32 freq_id = A9_FREQ_1000_MHZ;',
+                 '''void avs_silicon_type_notify(u32 silicon_type, u32 ate_freq)
           {
-              struct clk *pll = clk_get(NULL, A9_PLL_CLK_NAME_STR);
               u32 freq_id = A9_FREQ_1000_MHZ;
-
+              struct clk *pll = clk_get(NULL, A9_PLL_CLK_NAME_STR);
               if (!IS_ERR_OR_NULL(pll)) {
-                  if (clk_get_rate(pll) >= 2900000000UL)
-                      freq_id = A9_FREQ_1200_MHZ;
+                  unsigned long rate = clk_get_rate(pll);
                   clk_put(pll);
-              }
-              pr_info("Experimental OC: factory speed bin %u, voltage profile %u\\n", ate_freq, freq_id);
-              pm_init_pmu_sr_vlt_map_table(silicon_type, freq_id);
-          }
-          '''
-              with open(p,'w') as f:
-                  f.write(src[:start]+replacement+src[end:])
-              # Default to the real frequency table bounds, including the experimental 1.5 GHz maximum.
-              change(drv,'policy->max = 1200000; /* Disable OC by default */','policy->max = min(policy->cpuinfo.max_freq, 1500000U); /* Experimental OC enabled by default */')
-              change(cfg,'CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y','# CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE is not set')
-              change(cfg,'# CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND is not set','CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y')
-          # SIO is already implemented in this kernel; select it at build time.
-          change(cfg,'CONFIG_DEFAULT_CFQ=y','# CONFIG_DEFAULT_CFQ is not set\nCONFIG_IOSCHED_SIO=y\nCONFIG_DEFAULT_SIO=y')
-          change(cfg,'CONFIG_DEFAULT_IOSCHED="cfq"','CONFIG_DEFAULT_IOSCHED="sio"')
+                  if (rate >= 2600000000UL && rate <= 2750000000UL) {
+                      pr_info("1350MHz OC: factory speed bin %u, using 1.2GHz voltage profile\\n", ate_freq);
+                      pm_init_pmu_sr_vlt_map_table(silicon_type, A9_FREQ_1200_MHZ);
+                      return;
+                  }
+              }''')
+          # The existing table is derived from the real clocks. Economy remains
+          # 312000 kHz; normal and turbo are derived from the 2.7GHz PLL.
+          change('arch/arm/plat-kona/kona_cpufreq.c',
+                 'policy->max = 1200000; /* Disable OC by default */',
+                 'policy->max = min(policy->cpuinfo.max_freq, 1350000U);')
           PY
           git diff --check
+          test "$(git diff --name-only | wc -l)" -eq 5
           git diff > /tmp/oc/clock.patch
           cat /tmp/oc/clock.patch
 
@@ -150,12 +120,12 @@ jobs:
           export ARCH=arm
           export CROSS_COMPILE=/tmp/oc/toolchain/bin/arm-eabi-
           make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" bcm21664_hawaii_ss_kyleve_rev00_defconfig
-          grep -Fx 'CONFIG_IOSCHED_SIO=y' .config
-          grep -Fx 'CONFIG_DEFAULT_SIO=y' .config
-          grep -Fx 'CONFIG_DEFAULT_IOSCHED="sio"' .config
-          grep -Fx 'CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y' .config
-          grep -Fx 'CONFIG_CPU_FREQ_GOV_ONDEMAND=y' .config
-          grep -Fx 'CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE=y' .config
+          grep -Fx 'CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y' .config
+          grep -Fx 'CONFIG_DEFAULT_IOSCHED="cfq"' .config
+          grep -Fx 'CONFIG_KSM=y' .config
+          grep -Fx 'CONFIG_ZRAM=y' .config
+          grep -Fx '# CONFIG_KONA_CPU_FREQ_ENABLE_OPP_SET_CHANGE is not set' .config
+          git diff --exit-code -- arch/arm/configs/bcm21664_hawaii_ss_kyleve_rev00_defconfig
           grep -Fx 'CONFIG_LCD_HX8369_SUPPORT=y' .config
           grep -Fx 'CONFIG_MACH_HAWAII_SS_KYLEVE=y' .config
           make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" -j"$(nproc)" zImage
@@ -216,7 +186,7 @@ jobs:
                   z.writestr('META-INF/com/google/android/update-binary',updater)
                   z.writestr('META-INF/com/google/android/updater-script',edify)
                   z.writestr('boot.img',boot)
-          package('kyleve-build66-oc-'+mhz+'-ondemand-sio-experimental.zip',rebuilt,'GT-S7392 1500 MHz Ondemand and SIO defaults: experimental')
+          package('kyleve-build66-oc1350-only.zip',rebuilt,'GT-S7392 build66 1350 MHz CPU only: experimental')
           package('kyleve-build66-restore-stock-'+mhz+'.zip',old,'Restore original build 66 boot image')
           PY
           sha256sum *.zip boot-oc.img clock.patch
@@ -226,9 +196,9 @@ jobs:
         run: |
           set -e
           cd /tmp/oc
-          TAG="build66-kernel-oc-ondemand-sio-$MAX_MHZ-${{ github.run_number }}"
+          TAG="build66-oc1350-only-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
-          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Kernel-only direct experiment. PLL configured at boot; Ondemand default with the available 1.5 GHz maximum enabled at boot. SIO is the default block I/O scheduler. Factory frequency rating overridden; 1.2 GHz voltage LUT reused and unvalidated at 1.5 GHz. Original ROM and recovery untouched.\"}")
+          RESP=$(curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"$GITHUB_SHA\",\"body\":\"Kernel-only experiment based on exact original build66 source, config and ramdisk. Genuine 2.7GHz PLL for 1350MHz max, 312MHz economy unchanged. Stock governor, scheduler, ZRAM, KSM and original ROM untouched. Existing 1.2GHz voltage table reused; 1350MHz not factory validated.\"}")
           UPLOAD_URL=$(echo "$RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"].split("{")[0])')
           for file in kyleve-build66-*.zip clock.patch; do
             curl -fsS -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$file" "$UPLOAD_URL?name=$file"
