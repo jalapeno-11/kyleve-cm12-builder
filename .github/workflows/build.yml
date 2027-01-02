@@ -1,9 +1,9 @@
-name: GT-S7392 CM12.1 with konfigurare native 3.4.5 kernel
+name: GT-S7392 Build66 integrated fixes - userspace SMP off
 on:
   workflow_dispatch:
   push:
     branches:
-      - test/konfigurare-kernel-cm121
+      - test/build66-integrated-up-nosmp
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -70,6 +70,131 @@ jobs:
             echo "::warning::Original compatibility patch had rejects; review the build log."
             find . -name '*.rej' -print
           fi
+          # All changes are separate from the original build66 branch.
+          test "$(git -C device/samsung/kyleve rev-parse HEAD)" = 3f33bb01a7a063991986f71d3ca54e64b42cb37c
+          test "$(git -C kernel/samsung/kylevexx rev-parse HEAD)" = 5b037e4dea0c896c2a7b3020c8b1c8b65d29be84
+          test "$(git -C vendor/samsung/kylevexx rev-parse HEAD)" = c43a4c8a13bfb7595daf3afff6c78c48029368d5
+          python - <<'PY'
+          import os, re, hashlib, struct, binascii
+          root = 'device/samsung/kyleve'
+          p = root+'/BoardConfig.mk'
+          s = open(p).read()
+          s,n = re.subn(r'(?m)^(TARGET_CPU_SMP\s*:=\s*)true\s*$',r'\g<1>false',s)
+          assert n==1, n
+          open(p,'w').write(s)
+          p = root+'/rootdir/init.hawaii_ss_kyleve.rc'
+          s = open(p).read()
+          old = '    write /sys/fs/selinux/enforce 0\n'
+          assert s.count(old)==1
+          open(p,'w').write(s.replace(old,'    write /sys/fs/selinux/enforce 1\n',1))
+          p=root+'/sepolicy/file_contexts'
+          s=open(p).read()
+          assert '/dev/socket/rild1' not in s
+          open(p,'w').write(s.rstrip()+'\n/dev/socket/rild1    u:object_r:rild_socket:s0\n')
+          # Exact six execmem grants from the device-tested enforcing ramdisk.
+          p=root+'/sepolicy/surfaceflinger.te'
+          s=open(p).read()
+          rules=['allow %s self:process execmem;' % d for d in ('bkmgrd','surfaceflinger','bootanim','zygote','rild','gpsd')]
+          open(p,'w').write(s.rstrip()+'\n# Legacy Broadcom userspace compatibility, verified on device\n'+'\n'.join(rules)+'\n')
+          # Patch only byte-for-byte matching input blobs from Eduardo's sources.
+          hashes={'gps.hawaii.so':'d5641e4d115d1a8c246db577b7d1462d41101324b0b4fd491db929c71ee47972','sensors.hawaii.so':'53cbccaa882f28c1c0d3293cf2383f4f939b6858599c0bc0c45378b84973a509'}
+          hits={k:[] for k in hashes}
+          for folder in (root,'vendor/samsung/kylevexx'):
+              for d,ds,fs in os.walk(folder):
+                  ds[:]=[x for x in ds if x!='.git']
+                  for n in fs:
+                      if n not in hashes: continue
+                      p=os.path.join(d,n); orig=open(p,'rb').read()
+                      if hashlib.sha256(orig).hexdigest()!=hashes[n]: continue
+                      b=bytearray(orig)
+                      if n=='gps.hawaii.so':
+                          assert b[0x8b7e:0x8b82]==bytearray(binascii.unhexlify('20469847'))
+                          stub=binascii.unhexlify('204600281cd0216b626bdc2a18d302d80d4eb14214d30d4eb24211d802d30c4eb1420dd225466e460e2701cd01c6013ffbd1084e8919084e72410c910d9268469847f9f78ebc00bf00accf6a3b010000005868f30000103290000000')
+                          assert len(stub)==92 and not any(b[0xf220:0xf27c])
+                          b[0x8b7e:0x8b82]=binascii.unhexlify('06f04fbb')
+                          b[0xf220:0xf27c]=stub
+                          struct.pack_into('<II',b,100,0xf27c,0xf27c)
+                          assert hashlib.sha1(b).hexdigest()=='f766d9060c9ec8755bd0a8d7ac8faa54b6c20ed6'
+                      else:
+                          old=b'accelerometer_sensor\x00'
+                          assert orig[8908:8908+len(old)]==old
+                          assert orig[8907:8908]==b'\x00'
+                          new=b'bma2x2\x00'
+                          b[8908:8908+len(old)]=new+b'\x00'*(len(old)-len(new))
+                      assert len(b)==len(orig)
+                      open(p,'wb').write(b)
+                      hits[n].append(p); print('Patched %s %s'%(p,hashlib.sha256(b).hexdigest()))
+          assert all(hits.values()), hits
+          PY
+          python - <<'PY'
+          p='kernel/samsung/kylevexx/drivers/video/broadcom/dsi/dsi.c'
+          with open(p) as f:
+              src=f.read()
+          def change(old,new):
+              global src
+              assert src.count(old)==1, (old,src.count(old))
+              src=src.replace(old,new,1)
+          change('static u8 set_bl_seq[] = {',
+                 '''/* Retain the mapped hardware brightness across power-off.
+           * Zero writes still blank the panel, but do not erase the cache.
+           * The initial probe has no cached wake state and is unchanged. */
+          static u8 last_brightness;
+          static bool restore_wake_brightness;
+
+          static u8 set_bl_seq[] = {''')
+          change('\tset_bl_seq[2] = brigtness;\n\tpanel_write(set_bl_seq);',
+                 '''\tif (brigtness > 0 && brigtness <= 255)
+          \t\tACCESS_ONCE(last_brightness) = (u8)brigtness;
+          \tset_bl_seq[2] = brigtness;
+          \tpanel_write(set_bl_seq);''')
+          change('static void DSI_ExecCmndList(DispDrv_PANEL_t *pPanel, char *buff)\n{\n\tCSL_DSI_CMND_t msg;\n\tint res = 0;',
+                 '''static void DSI_ExecCmndList(DispDrv_PANEL_t *pPanel, char *buff)
+          {
+          \tCSL_DSI_CMND_t msg;
+          \tint res = 0;
+          \tu8 wake_level = ACCESS_ONCE(last_brightness);
+          \tchar wake_seq[] = { 2, 0x51, wake_level, 0 };
+          \tbool wake_seq_active = restore_wake_brightness && wake_level &&
+          \t\t(buff == pPanel->disp_info->init_seq ||
+          \t\t buff == pPanel->disp_info->scrn_on_seq ||
+          \t\t buff == pPanel->disp_info->slp_out_seq
+          #ifdef CONFIG_LCD_LOW_TEMP_CONVERSION
+          \t\t || buff == pPanel->disp_info->init_lowtemp_seq
+          #endif
+          \t\t);''')
+          change('\t\t\tmsg.isLong = len > 2;\n\t\t\tmsg.msg = buff;\n\t\t\tmsg.msgLen = len;',
+                 '''\t\t\tmsg.isLong = len > 2;
+          \t\t\tmsg.msg = buff;
+          \t\t\t/* On wake, preload the saved DCS level before Display On.
+          \t\t\t * This nested one-command list is not a panel init list,
+          \t\t\t * so it does not recursively enter this wake branch. */
+          \t\t\tif (wake_seq_active && len == 1 && (u8)buff[0] == 0x29)
+          \t\t\t\tDSI_ExecCmndList(pPanel, wake_seq);
+          \t\t\t/* Override only the panel table's default brightness. */
+          \t\t\tif (wake_seq_active && len == 2 && (u8)buff[0] == 0x51)
+          \t\t\t\tmsg.msg = &wake_seq[1];
+          \t\t\tmsg.msgLen = len;''')
+          change('\tcase CTRL_PWR_OFF:\n\t\tif (pPanel->pwrState !=\tSTATE_PWR_OFF) {',
+                 '''\tcase CTRL_PWR_OFF:
+          \t\tif (pPanel->pwrState !=\tSTATE_PWR_OFF) {
+          \t\t\trestore_wake_brightness = true;''')
+          change('\tcase CTRL_SLEEP_IN:\n\t\tswitch (pPanel->pwrState) {\n\t\tcase STATE_SCREEN_ON:',
+                 '''\tcase CTRL_SLEEP_IN:
+          \t\tswitch (pPanel->pwrState) {
+          \t\tcase STATE_SCREEN_ON:
+          \t\t\trestore_wake_brightness = true;''')
+          change('\t\t\tpPanel->pwrState = STATE_SCREEN_ON;\n\t\t\tDSI_INFO("SCREEN ON\\n");',
+                 '''\t\t\tpPanel->pwrState = STATE_SCREEN_ON;
+          \t\t\trestore_wake_brightness = false;
+          \t\t\tDSI_INFO("SCREEN ON\\n");''')
+          change('\tcase CTRL_SCREEN_OFF:\n\t\tswitch (pPanel->pwrState) {\n\t\tcase STATE_SCREEN_ON:',
+                 '''\tcase CTRL_SCREEN_OFF:
+          \t\tswitch (pPanel->pwrState) {
+          \t\tcase STATE_SCREEN_ON:
+          \t\t\trestore_wake_brightness = true;''')
+          with open(p,'w') as f:
+              f.write(src)
+          PY
           source build/envsetup.sh
           lunch cm_kyleve-userdebug
           # Avoid the prior system partition size failure. ART compiles on first boot.
@@ -78,6 +203,8 @@ jobs:
           test "$(stat -c %s out/target/product/kyleve/boot.img)" -le 8388608
           test -s out/target/product/kyleve/system/lib/modules/dhd.ko
           sha256sum out/target/product/kyleve/boot.img
+          echo '59a0d4885d7ce05e63c940c34bd206ce0550c6c2e479435c5fe4dd6f4a70b8e1  out/target/product/kyleve/system/lib/hw/gps.hawaii.so' | sha256sum -c -
+          python -c "s=open('out/target/product/kyleve/system/lib/hw/sensors.hawaii.so','rb').read(); assert s[8908:8915]=='bma2x2\x00'"
           for file in libtiming.so libh264_dummy_enc.so libmpeg4_enc_sp.so; do
             test -s "out/target/product/kyleve/system/lib/$file" || exit 1
           done
@@ -94,7 +221,7 @@ jobs:
           test -n "$ZIP" && test -s "$ZIP"
           sha256sum "$ZIP"
           NAME=$(basename "$ZIP")
-          TAG="konfigurare-cm121-test-${{ github.run_number }}"
+          TAG="build66-integrated-nosmp-${{ github.run_number }}"
           API="$GITHUB_API_URL/repos/${{ github.repository }}/releases"
           RESP=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"prerelease\":true,\"target_commitish\":\"${{ github.sha }}\"}")
           UPLOAD_URL=$(echo "$RESP" | python -c "import sys, json; print(json.load(sys.stdin)[\"upload_url\"].split(\"{\")[0])")
